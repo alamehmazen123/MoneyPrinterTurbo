@@ -94,7 +94,7 @@ VOICE_MODE_NONE = "none"
 DEFAULT_VIDEO_CODEC_OPTION = "__default__"
 DEFAULT_SUBTITLE_SETTINGS = {
     "subtitle_enabled": True,
-    "font_name": "MicrosoftYaHeiBold.ttc",
+    "font_name": "tahoma.ttf",
     "subtitle_position": "bottom",
     "custom_position": 70.0,
     "text_fore_color": "#FFFFFF",
@@ -1245,17 +1245,8 @@ def _render_top_bar():
 
 
 support_locales = [
-    "zh-CN",
-    "zh-HK",
-    "zh-TW",
-    "de-DE",
+    "ar-SA",
     "en-US",
-    "es-ES",
-    "fr-FR",
-    "ru-RU",
-    "vi-VN",
-    "th-TH",
-    "tr-TR",
 ]
 
 

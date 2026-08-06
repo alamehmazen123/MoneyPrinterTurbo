@@ -24,6 +24,9 @@ from moviepy import (
 )
 from moviepy.video.tools.subtitles import SubtitlesClip
 from PIL import Image, ImageDraw, ImageFont
+import re as _re
+import arabic_reshaper
+from bidi.algorithm import get_display as _bidi_get_display
 
 from app.config import config
 from app.models import const
@@ -762,6 +765,26 @@ def combine_videos(
     return combined_video_path
 
 
+_ARABIC_SCRIPT_RE = _re.compile(
+    "[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]"
+)
+
+
+def _shape_bidi_line(line: str) -> str:
+    # Pillow 在这个环境里没有编译 raqm 支持，无法自动做阿拉伯字母的连写
+    # 整形（isolated/initial/medial/final）和从右到左的顺序重排。直接把
+    # 逻辑顺序的阿拉伯文本交给 TextClip 会画出断开、乱序甚至缺字形的
+    # “错误符号”。这里在渲染前手动整形 + 重排，只对含阿拉伯字符的行生效，
+    # 其他语言的字幕行原样返回，避免影响换行逻辑。
+    if not line or not _ARABIC_SCRIPT_RE.search(line):
+        return line
+    try:
+        return _bidi_get_display(arabic_reshaper.reshape(line))
+    except Exception as exc:
+        logger.warning(f"failed to shape/reorder arabic subtitle line: {str(exc)}")
+        return line
+
+
 def wrap_text(text, max_width, font="Arial", fontsize=60):
     # 字幕换行必须在真正创建 TextClip 前完成，否则 MoviePy 只会按原始文本
     # 计算渲染区域。这里用 PIL 按当前字体和字号测量宽度，确保每一行都尽量
@@ -1000,7 +1023,7 @@ def generate_video(
     font_path = ""
     if params.subtitle_enabled:
         if not params.font_name:
-            params.font_name = "STHeitiMedium.ttc"
+            params.font_name = "tahoma.ttf"
         font_path = os.path.join(utils.font_dir(), params.font_name)
         if os.name == "nt":
             font_path = font_path.replace("\\", "/")
@@ -1039,6 +1062,11 @@ def generate_video(
             max_width=text_max_width,
             font=font_path,
             fontsize=params.font_size,
+        )
+        # 换行必须按逻辑顺序的原文完成（依赖空格分词），阿拉伯语整形/重排
+        # 只能在这之后逐行处理，否则重排后的可视顺序会破坏按宽度换行的结果。
+        wrapped_txt = "\n".join(
+            _shape_bidi_line(line) for line in wrapped_txt.split("\n")
         )
         interline = int(params.font_size * 0.25)
         line_count = wrapped_txt.count("\n") + 1
