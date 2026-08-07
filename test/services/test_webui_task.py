@@ -196,6 +196,11 @@ def test_completed_task_renders_subject_named_video_download(tmp_path):
         "st": fake_st,
         "tr": lambda key: key,
         "_render_generation_logs": lambda _task_id: None,
+        # Edit panel is a sibling feature with its own dedicated tests (see
+        # test_secondary_locales_cover_static_webui_labels and the ProjectManager suite) —
+        # stubbed out here the same way _render_generation_logs is, since this test is only
+        # about the download-filename behavior.
+        "_render_edit_panel": lambda _task_id: None,
     }
     module = ast.fix_missing_locations(ast.Module(body=selected_nodes, type_ignores=[]))
     exec(compile(module, str(WEBUI_MAIN), "exec"), namespace)
@@ -298,6 +303,50 @@ def test_scheduling_failure_is_saved_as_terminal_task_state():
     webui_task.sm.state.delete_task(task_id)
 
 
+def test_submit_edit_forwards_task_id_and_args_to_task_manager():
+    """submit_edit must call func(task_id, *args, **kwargs) — task_id first positionally,
+    since every post-generation edit function in task.py (regenerate_clip/
+    regenerate_subtitle_line/reorder_clip/undo_last_edit) takes task_id as its first
+    parameter."""
+    task_id = "submit-edit-args-test"
+    fake_func = MagicMock(__name__="fake_edit")
+    with patch.object(webui_task._task_manager, "add_task") as add_task:
+        webui_task.submit_edit(task_id, fake_func, "clip-a", new_search_term="surgeon")
+
+    add_task.assert_called_once_with(fake_func, task_id, "clip-a", new_search_term="surgeon")
+
+
+def test_submit_edit_does_not_preset_processing_state():
+    """Unlike submit_generation, submit_edit must NOT write PROCESSING before scheduling — each
+    edit function sets that itself, only after acquiring the cross-process edit lock (see
+    task.py). Pre-setting it here would show "running" even when the lock is about to reject
+    the edit as already-in-progress."""
+    task_id = "submit-edit-no-preset-test"
+    webui_task.sm.state.delete_task(task_id)
+    with patch.object(webui_task._task_manager, "add_task"):
+        webui_task.submit_edit(task_id, MagicMock(__name__="fake_edit"))
+
+    assert webui_task.sm.state.get_task(task_id) is None
+    webui_task.sm.state.delete_task(task_id)
+
+
+def test_submit_edit_scheduling_failure_is_saved_as_terminal_task_state():
+    task_id = "submit-edit-scheduling-failure-test"
+    with patch.object(
+        webui_task._task_manager,
+        "add_task",
+        side_effect=RuntimeError("worker unavailable"),
+    ):
+        with pytest.raises(RuntimeError, match="worker unavailable"):
+            webui_task.submit_edit(task_id, MagicMock(__name__="fake_edit"))
+
+    task = webui_task.sm.state.get_task(task_id)
+    assert task["state"] == const.TASK_STATE_FAILED
+    assert task["failed_stage"] == "scheduling"
+    assert task["error"] == "RuntimeError: worker unavailable"
+    webui_task.sm.state.delete_task(task_id)
+
+
 def test_worker_logs_are_available_without_streamlit_session_state():
     """后台日志写入线程安全缓存，页面只需轮询快照即可恢复实时日志。"""
     task_id = "captured-log-test"
@@ -325,9 +374,13 @@ def test_worker_logs_are_available_without_streamlit_session_state():
     assert result == {"videos": ["/tmp/final-1.mp4"]}
     records = webui_task.get_task_logs(task_id)
     assert len(records) == 1
+    # format_log_record() builds the path as f"./{os.path.relpath(...)}" — the leading "./" is
+    # always a literal forward slash, but os.path.relpath() uses the OS-native separator for the
+    # rest (backslash on Windows, forward slash elsewhere), so the segment separators here must
+    # accept either.
     assert re.fullmatch(
         r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| INFO \| "
-        r'"\./test/services/test_webui_task\.py:\d+": logged_start '
+        r'"\./test[\\/]services[\\/]test_webui_task\.py:\d+": logged_start '
         r"- unique background task log",
         records[0],
     )

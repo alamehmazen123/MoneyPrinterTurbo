@@ -86,6 +86,11 @@ class VideoParams(BaseModel):
     video_clip_speed: Optional[float] = 1.0
     match_materials_to_script: bool = False
     video_count: int = Field(default=1, ge=1)
+    # Prime controller of total video length, in seconds. None/0 = no cap (script/audio length
+    # decides, as before). When set, this is authoritative: script generation is steered toward
+    # it, and audio/subtitle/video are hard-trimmed to never exceed it — see
+    # app/services/task.py's generate_audio() cap and app/services/voice.py's trim helpers.
+    target_video_length: Optional[int] = Field(default=None, ge=1)
 
     video_source: Optional[str] = "pexels"
     video_materials: Optional[List[MaterialInfo]] = (

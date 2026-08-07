@@ -116,6 +116,24 @@ def _run_generation(
                 )
 
 
+def queue_status() -> tuple[bool, int]:
+    """Read the queue BEFORE calling submit_generation() so the caller can tell the user
+    whether this task starts immediately or waits behind others already running/queued.
+
+    Without this, a queued task shows the exact same "Generating Video" toast and the same
+    0%-progress display as one that started right away — from the WebUI there is no visible
+    difference between "actively working" and "silently waiting behind an earlier task,"
+    which looks exactly like a stuck/ignored submission. Returns (starts_immediately,
+    tasks_ahead) — tasks_ahead is 0 when starts_immediately is True.
+    """
+    with _task_manager.lock:
+        starts_immediately = _task_manager.current_tasks < _task_manager.max_concurrent_tasks
+        tasks_ahead = 0 if starts_immediately else (
+            _task_manager.current_tasks + _task_manager.queue_size()
+        )
+    return starts_immediately, tasks_ahead
+
+
 def submit_generation(
     task_id: str,
     params: VideoParams,
@@ -159,5 +177,35 @@ def submit_generation(
         )
         logger.exception(
             f"failed to submit WebUI generation task, task_id={task_id}, error={exc}"
+        )
+        raise
+
+
+def submit_edit(task_id: str, func, /, *args, **kwargs) -> None:
+    """Submit a post-generation Edit operation (regenerate_clip/regenerate_subtitle_line/
+    reorder_clip/undo_last_edit from app/services/task.py) to the same background queue as
+    full generations, so both count against one max_concurrent_tasks slot and a batch edit
+    across many clips can't starve a concurrently-submitted new video.
+
+    Unlike submit_generation, this does NOT pre-set task state to PROCESSING before scheduling
+    — every edit function already does that itself as its first action (see task.py's
+    ProjectManager.acquire_lock()+sm.state.update_task() sequencing), immediately after
+    acquiring the cross-process edit lock. Setting PROCESSING here too would create a window
+    where the WebUI shows "running" before the lock is even checked, which is misleading if the
+    task is actually queued behind another edit and acquire_lock() will shortly fail it.
+    """
+    try:
+        _task_manager.add_task(func, task_id, *args, **kwargs)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        sm.state.update_task(
+            task_id,
+            state=const.TASK_STATE_FAILED,
+            progress=0,
+            failed_stage="scheduling",
+            error=error,
+        )
+        logger.exception(
+            f"failed to submit WebUI edit task, task_id={task_id}, error={exc}"
         )
         raise

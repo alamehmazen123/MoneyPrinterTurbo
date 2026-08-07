@@ -946,6 +946,192 @@ class TestVoiceService(unittest.TestCase):
         self.assertEqual(vs.convert_rate_to_percent(""), "+0%")
 
 
+class TestVideoLengthCapHelpers(unittest.TestCase):
+    """trim_audio_file / trim_subtitle_file — the hard-cap mechanism behind
+    VideoParams.target_video_length (see schema.py, task.py's _apply_video_length_cap)."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_trim_audio_file_cuts_to_target_length(self):
+        import subprocess
+
+        src = os.path.join(self.tmp_dir, "original.mp3")
+        dst = os.path.join(self.tmp_dir, "working.mp3")
+        subprocess.run(
+            [utils.get_ffmpeg_binary(), "-y", "-f", "lavfi",
+             "-i", "sine=frequency=440:duration=10", src],
+            check=True, capture_output=True,
+        )
+
+        ok = vs.trim_audio_file(src, dst, 3.0)
+
+        self.assertTrue(ok)
+        self.assertTrue(os.path.exists(dst))
+        # Source must be untouched — the whole point of the original/working split.
+        self.assertAlmostEqual(vs.get_audio_duration(src), 10.0, delta=0.5)
+        self.assertAlmostEqual(vs.get_audio_duration(dst), 3.0, delta=0.5)
+
+    def test_trim_audio_file_returns_false_for_missing_source(self):
+        dst = os.path.join(self.tmp_dir, "working.mp3")
+        ok = vs.trim_audio_file(
+            os.path.join(self.tmp_dir, "does_not_exist.mp3"), dst, 3.0
+        )
+        self.assertFalse(ok)
+        self.assertFalse(os.path.exists(dst))
+
+    def _write_srt(self, content: str) -> str:
+        srt_path = os.path.join(self.tmp_dir, "subtitle.srt")
+        with open(srt_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return srt_path
+
+    def test_trim_subtitle_file_drops_cues_after_cutoff(self):
+        srt_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nFirst line\n\n"
+            "2\n00:00:05,500 --> 00:00:08,000\nFully past cutoff\n"
+        )
+
+        vs.trim_subtitle_file(srt_path, 4.0)
+
+        with open(srt_path, encoding="utf-8") as f:
+            result = f.read()
+        self.assertIn("First line", result)
+        self.assertNotIn("Fully past cutoff", result)
+
+    def test_trim_subtitle_file_clamps_straddling_cue_end_time(self):
+        srt_path = self._write_srt(
+            "1\n00:00:02,500 --> 00:00:05,000\nStraddles the cutoff\n"
+        )
+
+        vs.trim_subtitle_file(srt_path, 4.0)
+
+        with open(srt_path, encoding="utf-8") as f:
+            result = f.read()
+        self.assertIn("00:00:02,500 --> 00:00:04,000", result)
+        self.assertNotIn("00:00:05,000", result)
+
+    def test_trim_subtitle_file_renumbers_remaining_cues(self):
+        srt_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:01,000\nA\n\n"
+            "2\n00:00:06,000 --> 00:00:07,000\nDropped\n\n"
+            "3\n00:00:01,500 --> 00:00:02,000\nC\n"
+        )
+
+        vs.trim_subtitle_file(srt_path, 4.0)
+
+        with open(srt_path, encoding="utf-8") as f:
+            result = f.read()
+        # "Dropped" cue was originally index 2 — remaining cues must renumber to 1, 2 (not 1, 3).
+        self.assertIn("1\n00:00:00,000", result)
+        self.assertIn("2\n00:00:01,500", result)
+        self.assertNotIn("3\n", result)
+
+    def test_trim_subtitle_file_noop_when_file_missing(self):
+        # Must not raise — same graceful-degradation pattern as the rest of this module.
+        vs.trim_subtitle_file(os.path.join(self.tmp_dir, "missing.srt"), 4.0)
+
+    def test_read_subtitle_cues_parses_index_start_end_text(self):
+        srt_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nFirst line\n\n"
+            "2\n00:00:02,500 --> 00:00:05,000\nSecond line\n"
+        )
+
+        cues = vs.read_subtitle_cues(srt_path)
+
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0], {"index": 0, "start": 0.0, "end": 2.5, "text": "First line"})
+        self.assertEqual(cues[1]["index"], 1)
+        self.assertEqual(cues[1]["text"], "Second line")
+
+    def test_read_subtitle_cues_returns_empty_list_when_file_missing(self):
+        self.assertEqual(vs.read_subtitle_cues(os.path.join(self.tmp_dir, "missing.srt")), [])
+
+    def test_write_subtitle_cue_text_patches_only_the_target_cue(self):
+        src_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nFirst line\n\n"
+            "2\n00:00:02,500 --> 00:00:05,000\nSecond line\n"
+        )
+        dst_path = os.path.join(self.tmp_dir, "patched.srt")
+
+        old_text = vs.write_subtitle_cue_text(src_path, dst_path, 1, "Corrected second line")
+
+        self.assertEqual(old_text, "Second line")
+        cues = vs.read_subtitle_cues(dst_path)
+        self.assertEqual(cues[0]["text"], "First line")
+        self.assertEqual(cues[1]["text"], "Corrected second line")
+        # Timestamps must be untouched.
+        self.assertEqual(cues[1]["start"], 2.5)
+        self.assertEqual(cues[1]["end"], 5.0)
+
+    def test_write_subtitle_cue_text_never_mutates_the_source_file(self):
+        src_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nOriginal text\n"
+        )
+        dst_path = os.path.join(self.tmp_dir, "patched.srt")
+
+        vs.write_subtitle_cue_text(src_path, dst_path, 0, "New text")
+
+        with open(src_path, encoding="utf-8") as f:
+            self.assertIn("Original text", f.read())
+
+    def test_write_subtitle_cue_text_returns_none_for_out_of_range_index(self):
+        src_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nOnly line\n"
+        )
+        dst_path = os.path.join(self.tmp_dir, "patched.srt")
+
+        result = vs.write_subtitle_cue_text(src_path, dst_path, 5, "New text")
+
+        self.assertIsNone(result)
+        self.assertFalse(os.path.exists(dst_path))
+
+    def test_write_subtitle_cue_texts_patches_multiple_cues_in_one_pass(self):
+        src_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nFirst line\n\n"
+            "2\n00:00:02,500 --> 00:00:05,000\nSecond line\n\n"
+            "3\n00:00:05,000 --> 00:00:07,000\nThird line\n"
+        )
+        dst_path = os.path.join(self.tmp_dir, "batch-patched.srt")
+
+        old_texts = vs.write_subtitle_cue_texts(
+            src_path, dst_path, {0: "New first", 2: "New third"}
+        )
+
+        self.assertEqual(old_texts, {0: "First line", 2: "Third line"})
+        cues = vs.read_subtitle_cues(dst_path)
+        self.assertEqual(cues[0]["text"], "New first")
+        self.assertEqual(cues[1]["text"], "Second line")
+        self.assertEqual(cues[2]["text"], "New third")
+        # Timestamps must be untouched.
+        self.assertEqual(cues[2]["start"], 5.0)
+        self.assertEqual(cues[2]["end"], 7.0)
+
+    def test_write_subtitle_cue_texts_never_mutates_the_source_file(self):
+        src_path = self._write_srt("1\n00:00:00,000 --> 00:00:02,500\nOriginal text\n")
+        dst_path = os.path.join(self.tmp_dir, "batch-patched.srt")
+
+        vs.write_subtitle_cue_texts(src_path, dst_path, {0: "New text"})
+
+        with open(src_path, encoding="utf-8") as f:
+            self.assertIn("Original text", f.read())
+
+    def test_write_subtitle_cue_texts_is_all_or_nothing_on_out_of_range_index(self):
+        src_path = self._write_srt(
+            "1\n00:00:00,000 --> 00:00:02,500\nFirst line\n\n"
+            "2\n00:00:02,500 --> 00:00:05,000\nSecond line\n"
+        )
+        dst_path = os.path.join(self.tmp_dir, "batch-patched.srt")
+
+        result = vs.write_subtitle_cue_texts(src_path, dst_path, {0: "New first", 99: "x"})
+
+        self.assertIsNone(result)
+        self.assertFalse(os.path.exists(dst_path))
+
+
 class TestElevenLabsVoice(unittest.TestCase):
 
     def test_is_elevenlabs_voice_true(self):

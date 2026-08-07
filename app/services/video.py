@@ -3,13 +3,15 @@ import io
 import os
 import random
 import gc
+import shutil
 import subprocess
 import sys
 import tempfile
 import unicodedata
+import uuid
 from contextlib import ExitStack, redirect_stdout
 from functools import lru_cache
-from typing import List
+from typing import List, Optional, Tuple
 from loguru import logger
 import numpy as np
 from moviepy import (
@@ -538,6 +540,130 @@ def get_bgm_file(bgm_type: str = "random", bgm_file: str = ""):
     return ""
 
 
+def _prepare_clip_for_slot(
+    subclipped_item: "SubClippedVideoClip",
+    video_width: int,
+    video_height: int,
+    normalized_clip_speed: float,
+    transition_value,
+    max_clip_duration: int,
+    output_path: str,
+) -> Optional["SubClippedVideoClip"]:
+    """Renders one subclip into its final on-screen form — subclip, speed, letterbox/resize,
+    transition, max-duration cap — and writes it to output_path. Factored out of
+    combine_videos()'s main assembly loop so the post-generation Edit feature's replace-clip
+    flow (task.py's regenerate_clip) can put a new piece of footage through the *exact* same
+    visual pipeline as an originally-generated clip, rather than duplicating this logic.
+    Returns None (logs the failure) instead of raising — matches this loop's existing behavior
+    where one bad clip is skipped, not fatal to the whole batch."""
+    try:
+        clip = _open_video_clip_quietly(subclipped_item.file_path).subclipped(
+            subclipped_item.start_time, subclipped_item.end_time
+        )
+        # 播放速度属于素材本身属性，应在转场前应用。这样 Fade/Slide 等一秒转场
+        # 不会跟随素材速度变成 0.5 秒或 2 秒；后续最大时长裁剪继续作为
+        # 浮点误差或异常素材时长的安全兜底，保证最终片段不突破配置上限。
+        if normalized_clip_speed != 1.0:
+            clip = clip.with_speed_scaled(normalized_clip_speed)
+        clip_duration = clip.duration
+        # Not all videos are same size, so we need to resize them
+        clip_w, clip_h = clip.size
+        if clip_w != video_width or clip_h != video_height:
+            clip_ratio = clip.w / clip.h
+            video_ratio = video_width / video_height
+            logger.debug(f"resizing clip, source: {clip_w}x{clip_h}, ratio: {clip_ratio:.2f}, target: {video_width}x{video_height}, ratio: {video_ratio:.2f}")
+
+            if clip_ratio == video_ratio:
+                clip = clip.resized(new_size=(video_width, video_height))
+            else:
+                if clip_ratio > video_ratio:
+                    scale_factor = video_width / clip_w
+                else:
+                    scale_factor = video_height / clip_h
+
+                new_width = int(clip_w * scale_factor)
+                new_height = int(clip_h * scale_factor)
+
+                background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
+                clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
+                clip = CompositeVideoClip([background, clip_resized])
+
+        shuffle_side = random.choice(["left", "right", "top", "bottom"])
+        if transition_value in (None, VideoTransitionMode.none.value):
+            clip = clip
+        elif transition_value == VideoTransitionMode.fade_in.value:
+            clip = video_effects.fadein_transition(clip, 1)
+        elif transition_value == VideoTransitionMode.fade_out.value:
+            clip = video_effects.fadeout_transition(clip, 1)
+        elif transition_value == VideoTransitionMode.slide_in.value:
+            clip = video_effects.slidein_transition(clip, 1, shuffle_side)
+        elif transition_value == VideoTransitionMode.slide_out.value:
+            clip = video_effects.slideout_transition(clip, 1, shuffle_side)
+        elif transition_value == VideoTransitionMode.zoom_in.value:
+            clip = video_effects.zoomin_transition(clip, 1)
+        elif transition_value == VideoTransitionMode.zoom_out.value:
+            clip = video_effects.zoomout_transition(clip, 1)
+        elif transition_value == VideoTransitionMode.shuffle.value:
+            transition_funcs = [
+                lambda c: video_effects.fadein_transition(c, 1),
+                lambda c: video_effects.fadeout_transition(c, 1),
+                lambda c: video_effects.slidein_transition(c, 1, shuffle_side),
+                lambda c: video_effects.slideout_transition(c, 1, shuffle_side),
+                lambda c: video_effects.zoomin_transition(c, 1),
+                lambda c: video_effects.zoomout_transition(c, 1),
+            ]
+            shuffle_transition = random.choice(transition_funcs)
+            clip = shuffle_transition(clip)
+
+        if clip.duration > max_clip_duration:
+            clip = clip.subclipped(0, max_clip_duration)
+
+        _write_videofile_with_codec_fallback(
+            clip,
+            output_path,
+            codec=_get_configured_video_codec(),
+            logger=None,
+            fps=fps,
+        )
+
+        # Store clip duration before closing
+        clip_duration_saved = clip.duration
+        close_clip(clip)
+
+        return SubClippedVideoClip(
+            file_path=output_path,
+            duration=clip_duration_saved,
+            width=clip_w,
+            height=clip_h,
+            source_file_path=subclipped_item.source_file_path,
+        )
+    except Exception as e:
+        logger.error(f"failed to process clip: {str(e)}")
+        return None
+
+
+def _generate_clip_thumbnail(clip_file_path: str, thumbnail_path: str) -> bool:
+    """One-frame grab for the Edit feature's clip picker UI — not required for the video
+    pipeline itself, so a failure here is logged and swallowed rather than failing the task."""
+    try:
+        command = [
+            utils.get_ffmpeg_binary(),
+            "-y",
+            "-i", clip_file_path,
+            "-ss", "0",
+            "-vframes", "1",
+            thumbnail_path,
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0 or not os.path.exists(thumbnail_path):
+            logger.warning(f"failed to generate clip thumbnail: {result.stderr}")
+            return False
+        return True
+    except Exception as e:
+        logger.warning(f"failed to generate clip thumbnail: {str(e)}")
+        return False
+
+
 def combine_videos(
     combined_video_path: str,
     video_paths: List[str],
@@ -548,7 +674,7 @@ def combine_videos(
     max_clip_duration: int = 5,
     threads: int = 2,
     clip_speed: float = 1.0,
-) -> str:
+) -> Tuple[str, List[dict]]:
     audio_clip = AudioFileClip(audio_file)
     try:
         # 这里只需要读取旁白音频时长来决定素材视频拼接长度；后续不会再使用
@@ -622,132 +748,87 @@ def combine_videos(
         
     logger.debug(f"total subclipped items: {len(subclipped_items)}")
     
+    # Durable per-clip files + thumbnails for the post-generation Edit feature (see
+    # ProjectManager, task.py's generate_final_videos). These used to be temp-clip-N.mp4,
+    # deleted the moment ffmpeg-concat succeeded below — now kept so a clip can be individually
+    # replaced later without redoing search/TTS/assembly for the rest of the video.
+    clips_dir = os.path.join(output_dir, "clips")
+    thumbnails_dir = os.path.join(output_dir, "thumbnails")
+    os.makedirs(clips_dir, exist_ok=True)
+    os.makedirs(thumbnails_dir, exist_ok=True)
+
     # Add downloaded clips over and over until the duration of the audio (max_duration) has been reached
     for i, subclipped_item in enumerate(subclipped_items):
         if video_duration >= required_video_duration:
             break
-        
+
         logger.debug(
             f"processing clip {i+1}: {subclipped_item.width}x{subclipped_item.height}, "
             f"source: {os.path.basename(subclipped_item.source_file_path)}, "
             f"current duration: {video_duration:.2f}s, "
             f"remaining: {required_video_duration - video_duration:.2f}s"
         )
-        
-        try:
-            clip = _open_video_clip_quietly(subclipped_item.file_path).subclipped(
-                subclipped_item.start_time, subclipped_item.end_time
-            )
-            # 播放速度属于素材本身属性，应在转场前应用。这样 Fade/Slide 等一秒转场
-            # 不会跟随素材速度变成 0.5 秒或 2 秒；后续最大时长裁剪继续作为
-            # 浮点误差或异常素材时长的安全兜底，保证最终片段不突破配置上限。
-            if normalized_clip_speed != 1.0:
-                clip = clip.with_speed_scaled(normalized_clip_speed)
-            clip_duration = clip.duration
-            # Not all videos are same size, so we need to resize them
-            clip_w, clip_h = clip.size
-            if clip_w != video_width or clip_h != video_height:
-                clip_ratio = clip.w / clip.h
-                video_ratio = video_width / video_height
-                logger.debug(f"resizing clip, source: {clip_w}x{clip_h}, ratio: {clip_ratio:.2f}, target: {video_width}x{video_height}, ratio: {video_ratio:.2f}")
-                
-                if clip_ratio == video_ratio:
-                    clip = clip.resized(new_size=(video_width, video_height))
-                else:
-                    if clip_ratio > video_ratio:
-                        scale_factor = video_width / clip_w
-                    else:
-                        scale_factor = video_height / clip_h
 
-                    new_width = int(clip_w * scale_factor)
-                    new_height = int(clip_h * scale_factor)
+        clip_file = os.path.join(clips_dir, f"clip-{i+1:03d}.mp4")
+        prepared = _prepare_clip_for_slot(
+            subclipped_item,
+            video_width,
+            video_height,
+            normalized_clip_speed,
+            transition_value,
+            max_clip_duration,
+            clip_file,
+        )
+        if prepared is None:
+            continue
+        processed_clips.append(prepared)
+        video_duration += prepared.duration
 
-                    background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
-                    clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
-                    clip = CompositeVideoClip([background, clip_resized])
-                    
-            shuffle_side = random.choice(["left", "right", "top", "bottom"])
-            if transition_value in (None, VideoTransitionMode.none.value):
-                clip = clip
-            elif transition_value == VideoTransitionMode.fade_in.value:
-                clip = video_effects.fadein_transition(clip, 1)
-            elif transition_value == VideoTransitionMode.fade_out.value:
-                clip = video_effects.fadeout_transition(clip, 1)
-            elif transition_value == VideoTransitionMode.slide_in.value:
-                clip = video_effects.slidein_transition(clip, 1, shuffle_side)
-            elif transition_value == VideoTransitionMode.slide_out.value:
-                clip = video_effects.slideout_transition(clip, 1, shuffle_side)
-            elif transition_value == VideoTransitionMode.zoom_in.value:
-                clip = video_effects.zoomin_transition(clip, 1)
-            elif transition_value == VideoTransitionMode.zoom_out.value:
-                clip = video_effects.zoomout_transition(clip, 1)
-            elif transition_value == VideoTransitionMode.shuffle.value:
-                transition_funcs = [
-                    lambda c: video_effects.fadein_transition(c, 1),
-                    lambda c: video_effects.fadeout_transition(c, 1),
-                    lambda c: video_effects.slidein_transition(c, 1, shuffle_side),
-                    lambda c: video_effects.slideout_transition(c, 1, shuffle_side),
-                    lambda c: video_effects.zoomin_transition(c, 1),
-                    lambda c: video_effects.zoomout_transition(c, 1),
-                ]
-                shuffle_transition = random.choice(transition_funcs)
-                clip = shuffle_transition(clip)
-
-            if clip.duration > max_clip_duration:
-                clip = clip.subclipped(0, max_clip_duration)
-                
-            # wirte clip to temp file
-            clip_file = f"{output_dir}/temp-clip-{i+1}.mp4"
-            _write_videofile_with_codec_fallback(
-                clip,
-                clip_file,
-                codec=_get_configured_video_codec(),
-                logger=None,
-                fps=fps,
-            )
-
-            # Store clip duration before closing
-            clip_duration_saved = clip.duration
-            close_clip(clip)
-
-            processed_clips.append(
-                SubClippedVideoClip(
-                    file_path=clip_file,
-                    duration=clip_duration_saved,
-                    width=clip_w,
-                    height=clip_h,
-                    source_file_path=subclipped_item.source_file_path,
-                )
-            )
-            video_duration += clip_duration_saved
-            
-        except Exception as e:
-            logger.error(f"failed to process clip: {str(e)}")
-    
-    # loop processed clips until the video duration covers the audio duration and the small safety margin.
+    # loop processed clips until the video duration covers the audio duration and the small
+    # safety margin. Each looped repeat gets its OWN copy of the file (not a second reference to
+    # the same path) so the Edit feature can later replace one occurrence of a looped clip
+    # without silently changing every other occurrence that shares its footage.
     if video_duration < required_video_duration:
         logger.warning(
             f"video duration ({video_duration:.2f}s) is shorter than required duration "
             f"({required_video_duration:.2f}s), looping clips to match audio length."
         )
         base_clips = processed_clips.copy()
+        loop_index = 0
         for clip in itertools.cycle(base_clips):
             if video_duration >= required_video_duration:
                 break
-            processed_clips.append(clip)
+            loop_index += 1
+            duplicate_path = os.path.join(clips_dir, f"clip-loop-{loop_index:03d}.mp4")
+            try:
+                shutil.copy2(clip.file_path, duplicate_path)
+            except Exception as e:
+                logger.warning(
+                    f"failed to duplicate looped clip file, reusing original path: {e}"
+                )
+                duplicate_path = clip.file_path
+            processed_clips.append(
+                SubClippedVideoClip(
+                    file_path=duplicate_path,
+                    duration=clip.duration,
+                    width=clip.width,
+                    height=clip.height,
+                    source_file_path=clip.source_file_path,
+                )
+            )
             video_duration += clip.duration
         logger.info(
             f"video duration: {video_duration:.2f}s, audio duration: {audio_duration:.2f}s, "
             f"required duration: {required_video_duration:.2f}s, "
             f"looped {len(processed_clips)-len(base_clips)} clips"
         )
-     
+
     # merge video clips progressively, avoid loading all videos at once to avoid memory overflow
     logger.info("starting clip merging process")
     if not processed_clips:
         logger.warning("no clips available for merging")
-        return combined_video_path
-    
+        return combined_video_path, []
+
     clip_files = [clip.file_path for clip in processed_clips]
     logger.info(f"concatenating {len(clip_files)} clips with ffmpeg")
     concat_video_clips_with_ffmpeg(
@@ -757,12 +838,87 @@ def combine_videos(
         output_dir=output_dir,
         max_duration=audio_duration,
     )
-    
-    # clean temp files
-    delete_files(clip_files)
-            
+
+    # Per-clip metadata for project.json — id/timeline position assigned here (not earlier),
+    # after looping is resolved, so every entry (original or looped repeat) gets a unique id and
+    # a correct final-timeline offset. search_term/provider/asset_id are filled in by the caller
+    # (task.py's generate_final_videos), which has access to material.py's material_sources.
+    clip_records: List[dict] = []
+    running = 0.0
+    for clip in processed_clips:
+        clip_id = uuid.uuid4().hex[:12]
+        thumbnail_path = os.path.join(thumbnails_dir, f"clip-{clip_id}.jpg")
+        _generate_clip_thumbnail(clip.file_path, thumbnail_path)
+        clip_records.append(
+            {
+                "id": clip_id,
+                "file": os.path.relpath(clip.file_path, output_dir),
+                "thumbnail": os.path.relpath(thumbnail_path, output_dir)
+                if os.path.exists(thumbnail_path)
+                else None,
+                "duration": clip.duration,
+                "timeline_start": running,
+                "timeline_end": running + clip.duration,
+                "source_file_path": clip.source_file_path,
+            }
+        )
+        running += clip.duration
+
     logger.info("video combining completed")
-    return combined_video_path
+    return combined_video_path, clip_records
+
+
+def recombine_clips(
+    clip_file_paths: List[str],
+    audio_file: str,
+    subtitle_path: str,
+    output_dir: str,
+    params: VideoParams,
+    export_version: int,
+    threads: int = 2,
+    bgm_file_override: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Re-assembles a video from an EXACT, already-decided ordered clip list — no footage
+    search/selection/prioritization, unlike combine_videos(). This is what makes the
+    post-generation Edit feature possible: replacing one clip (task.py's regenerate_clip) or
+    reordering (reorder_clip) only needs to re-run this thin concat+mux step, never re-download
+    materials or re-run TTS/search.
+
+    Writes BOTH exports/combined_v{export_version}.mp4 (pre-subtitle, post-concat — persisted,
+    not a scratch temp file) and exports/final_v{export_version}.mp4 under output_dir. Persisting
+    the combined intermediate matters: a later subtitle-only fix (regenerate_subtitle_line) needs
+    *some* pre-subtitle video reflecting the *current* clip arrangement to re-burn from, and after
+    a clip replacement the original combined-1.mp4 at the task root no longer reflects that
+    arrangement. The original generation's own final-N.mp4/combined-N.mp4 at the task root are
+    otherwise untouched — the rest of the WebUI (task state's `videos` list, download buttons)
+    already expects final-N.mp4 there, so only edit-produced revisions get their own versioned
+    home under exports/.
+
+    Returns (combined_path, export_path), both absolute. Reuses concat_video_clips_with_ffmpeg
+    and generate_video verbatim — this function is thin glue, not new assembly logic.
+    """
+    exports_dir = os.path.join(output_dir, "exports")
+    os.makedirs(exports_dir, exist_ok=True)
+
+    combined_path = os.path.join(exports_dir, f"combined_v{export_version}.mp4")
+    concat_video_clips_with_ffmpeg(
+        clip_files=clip_file_paths,
+        output_file=combined_path,
+        threads=threads,
+        output_dir=exports_dir,
+    )
+
+    export_path = os.path.join(exports_dir, f"final_v{export_version}.mp4")
+    generate_video(
+        video_path=combined_path,
+        audio_path=audio_file,
+        subtitle_path=subtitle_path,
+        output_file=export_path,
+        params=params,
+        bgm_file_override=bgm_file_override,
+    )
+
+    return combined_path, export_path
 
 
 _ARABIC_SCRIPT_RE = _re.compile(

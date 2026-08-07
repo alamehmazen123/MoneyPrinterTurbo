@@ -77,6 +77,25 @@ class TestScriptPromptOptions(unittest.TestCase):
         self.assertIn("# Additional User Requirements:", prompt)
         self.assertIn("语气轻松，面向程序员", prompt)
 
+    def test_build_script_prompt_omits_target_length_when_not_set(self):
+        prompt = llm.build_script_prompt(video_subject="coffee", language="en-US")
+        self.assertNotIn("target length", prompt)
+
+    def test_build_script_prompt_includes_target_length_english_pace(self):
+        prompt = llm.build_script_prompt(
+            video_subject="coffee", language="en-US", target_seconds=15,
+        )
+        self.assertIn("approximately 15 seconds", prompt)
+        # English pace is 2.5 wps -> round(15 * 2.5) = 38
+        self.assertIn("~38 words", prompt)
+
+    def test_build_script_prompt_includes_target_length_non_english_pace(self):
+        prompt = llm.build_script_prompt(
+            video_subject="قهوة", language="ar-SA", target_seconds=15,
+        )
+        # Non-English pace is 2.2 wps -> round(15 * 2.2) = 33
+        self.assertIn("~33 words", prompt)
+
     def test_custom_system_prompt_keeps_runtime_context(self):
         """
         自定义 system prompt 会替换默认脚本规则，但视频主题、语言、段落数
@@ -1562,6 +1581,155 @@ class TestLiteLLMLiveIntegration(unittest.TestCase):
 
         self.assertNotIn("Error:", result)
         self.assertIn("4", result)
+
+
+class TestValidateEditPlan(unittest.TestCase):
+    """Deterministic, no-LLM validation for the post-generation Edit feature's free-text router
+    (plan Part 2§E) — must catch a hallucinated clip_id/cue_index in code, never trust the
+    model's output directly."""
+
+    def setUp(self):
+        self.clips = [
+            {"id": "clip-a", "search_term": "doctor"},
+            {"id": "clip-b", "search_term": "hospital"},
+        ]
+        self.cues = [
+            {"index": 0, "text": "hello"},
+            {"index": 1, "text": "world"},
+        ]
+
+    def test_keeps_valid_replace_clip_action(self):
+        actions = [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "nurse"}]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), actions)
+
+    def test_keeps_valid_edit_subtitle_action(self):
+        actions = [{"action": "edit_subtitle", "cue_index": 1, "new_text": "fixed"}]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), actions)
+
+    def test_drops_replace_clip_with_unknown_clip_id(self):
+        actions = [{"action": "replace_clip", "clip_id": "does-not-exist", "new_search_term": "x"}]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), [])
+
+    def test_drops_edit_subtitle_with_out_of_range_cue_index(self):
+        actions = [{"action": "edit_subtitle", "cue_index": 99, "new_text": "x"}]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), [])
+
+    def test_drops_replace_clip_with_empty_search_term(self):
+        actions = [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "   "}]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), [])
+
+    def test_drops_unknown_action_type(self):
+        actions = [{"action": "delete_everything", "clip_id": "clip-a"}]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), [])
+
+    def test_drops_non_dict_entries(self):
+        actions = ["not a dict", 42, None]
+        self.assertEqual(llm.validate_edit_plan(self.clips, self.cues, actions), [])
+
+    def test_keeps_only_valid_actions_from_a_mixed_batch(self):
+        actions = [
+            {"action": "replace_clip", "clip_id": "clip-DOES-NOT-EXIST", "new_search_term": "x"},
+            {"action": "edit_subtitle", "cue_index": 99, "new_text": "x"},
+            {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "nurse"},
+        ]
+        result = llm.validate_edit_plan(self.clips, self.cues, actions)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["clip_id"], "clip-a")
+
+    def test_strips_whitespace_from_valid_fields(self):
+        actions = [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "  nurse  "}]
+        result = llm.validate_edit_plan(self.clips, self.cues, actions)
+        self.assertEqual(result[0]["new_search_term"], "nurse")
+
+
+class TestInterpretEditRequest(unittest.TestCase):
+    """interpret_edit_request() — free-text edit request -> structured actions (plan Part 2§E).
+    Mocks _generate_response, same pattern as the rest of this file (e.g.
+    TestScriptPromptOptions above)."""
+
+    def setUp(self):
+        self.clips = [{"id": "clip-a", "search_term": "doctor",
+                        "timeline_start": 0.0, "timeline_end": 3.0}]
+        self.cues = [{"index": 0, "text": "hello", "start": 0.0, "end": 3.0}]
+
+    def test_empty_prompt_returns_empty_list_without_calling_llm(self):
+        with patch.object(llm, "_generate_response") as generate:
+            result = llm.interpret_edit_request("   ", self.clips, self.cues)
+        generate.assert_not_called()
+        self.assertEqual(result, [])
+
+    def test_parses_valid_json_array_response(self):
+        payload = json.dumps(
+            [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "nurse"}]
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.interpret_edit_request("replace with a nurse", self.clips, self.cues)
+
+        self.assertEqual(
+            result, [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "nurse"}]
+        )
+
+    def test_strips_code_fence_from_response(self):
+        payload = "```json\n" + json.dumps(
+            [{"action": "edit_subtitle", "cue_index": 0, "new_text": "fixed"}]
+        ) + "\n```"
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.interpret_edit_request("fix the typo", self.clips, self.cues)
+
+        self.assertEqual(result, [{"action": "edit_subtitle", "cue_index": 0, "new_text": "fixed"}])
+
+    def test_drops_unrecognized_action_types_from_response(self):
+        payload = json.dumps(
+            [
+                {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "nurse"},
+                {"action": "delete_clip", "clip_id": "clip-a"},
+            ]
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.interpret_edit_request("do something", self.clips, self.cues)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["action"], "replace_clip")
+
+    def test_returns_empty_list_on_provider_error(self):
+        with patch.object(llm, "_generate_response", return_value="Error: provider unavailable"):
+            result = llm.interpret_edit_request("replace with a nurse", self.clips, self.cues)
+
+        self.assertEqual(result, [])
+
+    def test_returns_empty_list_when_response_is_not_a_json_array(self):
+        with patch.object(
+            llm, "_generate_response",
+            return_value=json.dumps({"action": "replace_clip"}),  # object, not array
+        ):
+            result = llm.interpret_edit_request("replace with a nurse", self.clips, self.cues)
+
+        self.assertEqual(result, [])
+
+    def test_salvages_json_array_embedded_in_prose_after_parse_failure(self):
+        payload = (
+            "Here is the plan: "
+            + json.dumps([{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "nurse"}])
+            + " — let me know if that works."
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.interpret_edit_request("replace with a nurse", self.clips, self.cues)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["clip_id"], "clip-a")
+
+    def test_includes_current_search_term_in_prompt_for_style_preservation(self):
+        captured_prompt = {}
+
+        def fake_generate_response(prompt, **kwargs):
+            captured_prompt["value"] = prompt
+            return "[]"
+
+        with patch.object(llm, "_generate_response", side_effect=fake_generate_response):
+            llm.interpret_edit_request("replace with a nurse", self.clips, self.cues)
+
+        self.assertIn("doctor", captured_prompt["value"])
+        self.assertIn("clip-a", captured_prompt["value"])
 
 
 if __name__ == "__main__":

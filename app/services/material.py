@@ -876,6 +876,81 @@ def download_videos(
     return video_paths
 
 
+def fetch_single_replacement_clip(
+    task_id: str,
+    search_term: str,
+    target_duration: float,
+    video_source: str = "pexels",
+    video_aspect: VideoAspect = VideoAspect.portrait,
+) -> dict[str, Any] | None:
+    """Ad-hoc single-term stock-footage fetch for the post-generation Edit feature's
+    replace-clip flow (task.py's regenerate_clip). The manual/LLM-driven equivalent of one
+    iteration of download_videos()'s search+download loop, but for exactly one clip instead of
+    a whole video's worth of material.
+
+    Picks the closest-duration match rather than just "duration >= target" like the bulk path
+    above — here we're filling one specific already-sized timeline slot, not accumulating
+    footage toward a running total. Reuses the same provider dispatch, the 24h search cache
+    (_search_videos_with_cache), and save_video()'s existing content-addressed download cache
+    (storage/cache_videos/, keyed by md5(url)) — so re-fetching an identical replacement after
+    an undo/redo is already free, nothing new needed for that.
+
+    Returns {"local_path": str, "source_record": dict} or None if nothing usable was found —
+    never raises, matching this module's existing "a failed search/download degrades, doesn't
+    crash the task" philosophy.
+    """
+    provider = "pexels"
+    remote_search_videos = search_videos_pexels
+    if video_source == "pixabay":
+        provider = "pixabay"
+        remote_search_videos = search_videos_pixabay
+    elif video_source == "coverr":
+        provider = "coverr"
+        remote_search_videos = search_videos_coverr
+
+    video_items = _search_videos_with_cache(
+        provider=provider,
+        search_videos=remote_search_videos,
+        search_term=search_term,
+        minimum_duration=max(1, int(target_duration)),
+        video_aspect=video_aspect,
+    )
+    if not video_items:
+        logger.warning(f"no replacement clip found for search term: {search_term!r}")
+        return None
+
+    best_item = min(video_items, key=lambda item: abs(item.duration - target_duration))
+
+    material_directory = config.app.get("material_directory", "").strip()
+    if material_directory == "task":
+        material_directory = utils.task_dir(task_id)
+    elif material_directory and not os.path.isdir(material_directory):
+        material_directory = ""
+
+    try:
+        saved_video_path = save_video(video_url=best_item.url, save_dir=material_directory)
+    except Exception as e:
+        logger.error(
+            "failed to download replacement clip: "
+            f"error={type(e).__name__}, detail={_redact_request_error(e, best_item.url)}"
+        )
+        return None
+    if not saved_video_path:
+        return None
+
+    try:
+        source_record = _material_source_record(best_item, saved_video_path)
+    except Exception as source_error:
+        logger.warning(
+            "failed to prepare replacement clip source record: "
+            f"provider={best_item.provider}, "
+            f"error={type(source_error).__name__}, detail={source_error}"
+        )
+        source_record = {"provider": provider, "local_file": Path(saved_video_path).name}
+
+    return {"local_path": saved_video_path, "source_record": source_record}
+
+
 def _download_videos_by_script_order(
     task_id: str,
     search_terms: List[str],

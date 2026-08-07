@@ -462,12 +462,22 @@ def _normalize_script_paragraph_number(paragraph_number: int | None) -> int:
     return value
 
 
+def _target_word_count(target_seconds: int, language: str) -> int:
+    """~2.2-2.6 words/sec natural speech pace — English at the faster end, other languages
+    (this fork's scripts are Arabic by default) slightly slower since words tend to carry more
+    syllables. Soft guidance for the LLM, not itself enforced — see task.py's audio-level hard
+    cap (voice.trim_audio_file) for the authoritative enforcement."""
+    words_per_second = 2.5 if (language or "").lower().startswith("en") else 2.2
+    return max(1, round(target_seconds * words_per_second))
+
+
 def build_script_prompt(
     video_subject: str,
     language: str = "",
     paragraph_number: int = 1,
     video_script_prompt: str = "",
     custom_system_prompt: str = "",
+    target_seconds: int | None = None,
 ) -> str:
     paragraph_number = _normalize_script_paragraph_number(paragraph_number)
     video_script_prompt = _limit_script_text(
@@ -488,6 +498,13 @@ def build_script_prompt(
 """.rstrip()
     if language:
         prompt += f"\n- language: {language}"
+    if target_seconds:
+        word_count = _target_word_count(target_seconds, language)
+        prompt += (
+            f"\n- target length: approximately {target_seconds} seconds of spoken narration "
+            f"(~{word_count} words) — this is a hard target set by the user, do not "
+            f"significantly exceed it"
+        )
     if video_script_prompt:
         prompt += f"""
 
@@ -505,6 +522,7 @@ def generate_script(
     video_script_prompt: str = "",
     custom_system_prompt: str = "",
     app_config=None,
+    target_seconds: int | None = None,
 ) -> str:
     paragraph_number = _normalize_script_paragraph_number(paragraph_number)
     video_script_prompt = _limit_script_text(
@@ -519,6 +537,7 @@ def generate_script(
         paragraph_number=paragraph_number,
         video_script_prompt=video_script_prompt,
         custom_system_prompt=custom_system_prompt,
+        target_seconds=target_seconds,
     )
     final_script = ""
     logger.info(
@@ -698,6 +717,185 @@ Please note that you must use English for generating video search terms; Chinese
 
     logger.success(f"completed: \n{search_terms}")
     return search_terms
+
+
+# =============================================================================
+# Post-generation Edit — free-text request interpretation (plan Part 2§E)
+#
+# interpret_edit_request() turns one free-text "what do you want to fix" prompt into a list of
+# structured actions; validate_edit_plan() is a separate, deterministic (no LLM) pass the caller
+# MUST run on that output before executing or previewing anything, since the model can reference
+# a clip_id/cue_index that looks plausible but doesn't actually exist.
+# =============================================================================
+
+_EDIT_ACTION_TYPES = ("replace_clip", "edit_subtitle")
+
+
+def interpret_edit_request(
+    user_prompt: str,
+    clips: List[dict],
+    subtitle_cues: List[dict],
+    app_config=None,
+) -> List[dict]:
+    """Free-text edit request -> a LIST of structured actions, not a single one, so one prompt
+    like "replace every beach clip" or "remove all hospital signs and fix the typo in clip 3"
+    can resolve to several operations in one pass — the data to do this already exists per clip.
+
+    Each action is one of:
+      {"action": "replace_clip", "clip_id": "...", "new_search_term": "..."}
+      {"action": "edit_subtitle", "cue_index": 0, "new_text": "..."}
+
+    Style preservation for replace_clip: the model is given each clip's CURRENT search_term as
+    context, so "replace with a nurse" resolves to e.g. "young smiling nurse using tablet"
+    (keeping the original's style/setting) rather than a generic, unrelated clip.
+
+    Callers MUST run validate_edit_plan() on the result before executing or previewing anything
+    — this function only asks the model to stay within the given clip_id/cue_index values, it
+    does not itself guarantee it. Returns [] on any failure, never raises — matching this
+    module's existing pattern (see generate_terms above).
+    """
+    if not user_prompt.strip():
+        return []
+
+    clips_block = (
+        "\n".join(
+            f"- clip_id={c.get('id')!r}, current_search_term={c.get('search_term')!r}, "
+            f"timerange={c.get('timeline_start', 0):.1f}s-{c.get('timeline_end', 0):.1f}s"
+            for c in clips
+        )
+        or "(no clips)"
+    )
+    cues_block = (
+        "\n".join(
+            f"- cue_index={cue.get('index')}, text={cue.get('text')!r}, "
+            f"timerange={cue.get('start', 0):.1f}s-{cue.get('end', 0):.1f}s"
+            for cue in subtitle_cues
+        )
+        or "(no subtitle cues)"
+    )
+
+    prompt = f"""
+# Role: Video Edit Request Interpreter
+
+## Goal
+Read the user's free-text edit request and turn it into a list of structured edit actions
+against the CURRENT clips and subtitle cues listed below. The request may ask for one change or
+several at once (e.g. "replace every beach clip" should produce one replace_clip action per
+matching clip).
+
+## Available actions
+- {{"action": "replace_clip", "clip_id": "<one of the clip_id values below>", "new_search_term": "<English stock-footage search term>"}}
+- {{"action": "edit_subtitle", "cue_index": <one of the cue_index values below>, "new_text": "<corrected text>"}}
+
+## Constraints
+1. Only reference clip_id/cue_index values that are actually listed below — never invent one.
+2. For replace_clip, new_search_term must be in English, 2-6 words, and should preserve the
+   STYLE/SETTING of the clip's current search_term where the request doesn't explicitly ask to
+   change it — e.g. current "young smiling doctor using tablet" + request "replace with a nurse"
+   -> "young smiling nurse using tablet", not a generic unrelated nurse clip.
+3. If the request doesn't match anything below, or is unrelated to editing this video, return an
+   empty JSON array.
+4. Return ONLY a JSON array of action objects, nothing else — no explanation, no markdown.
+
+## Current clips
+{clips_block}
+
+## Current subtitle cues
+{cues_block}
+
+## User's edit request
+{user_prompt.strip()}
+
+Return the JSON array now.
+""".strip()
+
+    response = ""
+    for attempt in range(_max_retries):
+        try:
+            response = (
+                _generate_response(prompt)
+                if app_config is None
+                else _generate_response(prompt, app_config=app_config)
+            )
+            if response.startswith("Error: "):
+                logger.error(f"failed to interpret edit request: {response}")
+                return []
+            actions = json.loads(_strip_code_fence(response))
+            if isinstance(actions, list):
+                return [
+                    a for a in actions
+                    if isinstance(a, dict) and a.get("action") in _EDIT_ACTION_TYPES
+                ]
+            logger.warning("edit request interpretation did not return a JSON array")
+        except Exception as e:
+            logger.warning(f"failed to interpret edit request: {str(e)}")
+            if response:
+                match = re.search(r"\[.*]", response, re.DOTALL)
+                if match:
+                    try:
+                        actions = json.loads(match.group())
+                        if isinstance(actions, list):
+                            return [
+                                a for a in actions
+                                if isinstance(a, dict) and a.get("action") in _EDIT_ACTION_TYPES
+                            ]
+                    except Exception:
+                        pass
+
+        if attempt < _max_retries - 1:
+            logger.warning(f"failed to interpret edit request, trying again... {attempt + 1}")
+
+    logger.warning("failed to interpret edit request after retries")
+    return []
+
+
+def validate_edit_plan(
+    clips: List[dict], subtitle_cues: List[dict], actions: List[dict]
+) -> List[dict]:
+    """Deterministic, no-LLM validation pass (plan Part 2§E) — drops any action whose
+    clip_id/cue_index doesn't actually exist in the current project, so a hallucinated reference
+    from interpret_edit_request() is caught in code, not trusted from the model. Also drops
+    malformed actions (missing/wrong-typed fields). Must be run on interpret_edit_request()'s
+    output before anything is executed or shown to the user as a preview."""
+    valid_clip_ids = {c.get("id") for c in clips}
+    valid_cue_indexes = {cue.get("index") for cue in subtitle_cues}
+
+    validated: List[dict] = []
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        action_type = action.get("action")
+        if action_type == "replace_clip":
+            clip_id = action.get("clip_id")
+            new_search_term = action.get("new_search_term")
+            if (
+                clip_id in valid_clip_ids
+                and isinstance(new_search_term, str)
+                and new_search_term.strip()
+            ):
+                validated.append(
+                    {
+                        "action": "replace_clip",
+                        "clip_id": clip_id,
+                        "new_search_term": new_search_term.strip(),
+                    }
+                )
+        elif action_type == "edit_subtitle":
+            cue_index = action.get("cue_index")
+            new_text = action.get("new_text")
+            if (
+                cue_index in valid_cue_indexes
+                and isinstance(new_text, str)
+                and new_text.strip()
+            ):
+                validated.append(
+                    {
+                        "action": "edit_subtitle",
+                        "cue_index": cue_index,
+                        "new_text": new_text.strip(),
+                    }
+                )
+    return validated
 
 
 # =============================================================================

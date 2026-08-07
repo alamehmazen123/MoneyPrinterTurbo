@@ -48,6 +48,7 @@ from app.services import sonilo as sonilo_service
 from app.services import state as sm
 from app.services import task as tm
 from app.services import version_checker
+from app.services.project_manager import ProjectManager
 from app.utils.logging_utils import configure_terminal_logger
 from app.utils import utils
 
@@ -1013,6 +1014,9 @@ def _apply_pending_task_restore():
         utils.normalize_clip_speed(params.get("video_clip_speed", 1.0)),
     )
     _set_stable_widget_value("video_count_select", params.get("video_count", 1))
+    _set_stable_widget_value(
+        "target_video_length_slider", params.get("target_video_length") or 0
+    )
     st.session_state["match_materials_to_script"] = bool(
         params.get("match_materials_to_script", False)
     )
@@ -1406,10 +1410,29 @@ def _render_generation_task_snapshot(task_id, task):
         _render_generation_logs(task_id)
         return
 
+    if st.session_state.get(f"pending_edit_task_{task_id}"):
+        # A post-generation Edit operation reuses THIS task_id's state record (see
+        # regenerate_clip/reorder_clip/etc. in task.py) and transitions it through PROCESSING
+        # again — must be checked before the generic PROCESSING branch below, or an edit in
+        # flight would show the plain "Generating Video" screen instead of the edit-specific
+        # progress UI, and _render_edit_progress's own terminal-state handling (which clears
+        # this flag) would never run.
+        _render_edit_progress(task_id)
+        return
+
     state = _normalize_task_state(task.get("state"))
     progress = max(0, min(100, int(task.get("progress", 0) or 0)))
     if state == const.TASK_STATE_PROCESSING:
-        st.info(tr("Generating Video"))
+        # Persistent (not just a transient toast) queued indicator — a queued task otherwise
+        # shows this exact same screen at 0% with no visible difference from one that started
+        # immediately, which looks identical to a stuck/ignored submission. Cleared the moment
+        # progress moves past 0, i.e. the task actually started.
+        tasks_ahead = st.session_state.get("current_generation_task_queued_ahead")
+        if tasks_ahead and progress == 0:
+            st.info(tr("Video Queued").format(tasks_ahead=tasks_ahead))
+        else:
+            st.session_state.pop("current_generation_task_queued_ahead", None)
+            st.info(tr("Generating Video"))
         st.progress(
             progress,
             text=f"{tr('Task Progress')}: {progress}%",
@@ -1487,6 +1510,7 @@ def _render_generation_task_snapshot(task_id, task):
             f"video_files={video_files}, error={exc}"
         )
 
+    _render_edit_panel(task_id)
     _render_generation_logs(task_id)
     if st.session_state.get("opened_generation_task_id") != task_id:
         # 原同步流程会在生成完成后自动打开任务目录。Fragment 可能重复运行，
@@ -1494,6 +1518,282 @@ def _render_generation_task_snapshot(task_id, task):
         st.session_state["opened_generation_task_id"] = task_id
         open_task_folder(task_id)
         logger.info(f"{tr('Video Generation Completed')}: task_id={task_id}")
+
+
+def _submit_edit_and_track(task_id, func, *args, **kwargs):
+    """Submit a post-generation Edit operation and track it for THIS browser session, mirroring
+    the main generation flow's submit -> queued/running indicator -> poll -> rerun pattern
+    (webui_task.queue_status() + submit_generation, see _render_generation_controls). Applied
+    here to webui_task.submit_edit + the Edit feature's background functions in task.py
+    (regenerate_clip/regenerate_subtitle_line/reorder_clip/undo_last_edit/restore_to_revision/
+    apply_edit_plan).
+
+    A session-state flag (not just ProjectManager.is_locked()) is what drives the progress
+    display — right after submission the edit function may still be queued behind another
+    background task and hasn't acquired the cross-process lock yet, so is_locked() alone would
+    show nothing happening for that window."""
+    starts_immediately, tasks_ahead = webui_task.queue_status()
+    try:
+        webui_task.submit_edit(task_id, func, *args, **kwargs)
+    except Exception:
+        st.error(tr("Edit Failed"))
+        st.stop()
+    st.session_state[f"pending_edit_task_{task_id}"] = True
+    if not starts_immediately:
+        st.session_state[f"pending_edit_queued_ahead_{task_id}"] = tasks_ahead
+    st.rerun(scope="app")
+
+
+@st.fragment(run_every=webui_task.TASK_LOG_REFRESH_INTERVAL_SECONDS)
+def _render_edit_progress(task_id):
+    """Polls a submitted Edit operation until it reaches a terminal state, then reruns the whole
+    page so the refreshed video/clip list/history render — same skeleton as
+    _render_running_generation_task, applied to edits instead of full generations."""
+    task = sm.state.get_task(task_id)
+    state = _normalize_task_state((task or {}).get("state"))
+    if state in {const.TASK_STATE_COMPLETE, const.TASK_STATE_FAILED}:
+        st.session_state.pop(f"pending_edit_task_{task_id}", None)
+        st.session_state.pop(f"pending_edit_queued_ahead_{task_id}", None)
+        st.rerun(scope="app")
+        return
+
+    tasks_ahead = st.session_state.get(f"pending_edit_queued_ahead_{task_id}")
+    progress = max(0, min(100, int((task or {}).get("progress", 0) or 0)))
+    if tasks_ahead and progress == 0:
+        st.info(tr("Video Queued").format(tasks_ahead=tasks_ahead))
+    else:
+        st.session_state.pop(f"pending_edit_queued_ahead_{task_id}", None)
+        st.info(tr("Applying Edit"))
+    st.progress(progress)
+
+
+def _render_edit_free_text_section(task_id, clips, cues):
+    st.markdown(f"**{tr('Describe Your Edit')}**")
+    prompt_key = f"edit_free_text_prompt_{task_id}"
+    prompt_value = st.text_area(
+        tr("Describe Your Edit"),
+        key=prompt_key,
+        label_visibility="collapsed",
+        placeholder=tr("Describe Your Edit Placeholder"),
+        height=80,
+    )
+
+    preview_key = f"edit_preview_plan_{task_id}"
+    if st.button(
+        tr("Preview Changes"),
+        key=f"edit_preview_button_{task_id}",
+        disabled=not prompt_value.strip(),
+    ):
+        with st.spinner(tr("Interpreting Edit Request")):
+            actions = llm.interpret_edit_request(prompt_value, clips, cues)
+            validated = llm.validate_edit_plan(clips, cues, actions)
+        if not validated:
+            st.session_state.pop(preview_key, None)
+            st.warning(tr("Edit Request Not Understood"))
+        else:
+            st.session_state[preview_key] = validated
+
+    plan = st.session_state.get(preview_key)
+    if plan:
+        clip_by_id = {c["id"]: c for c in clips}
+        st.caption(tr("Planned Changes"))
+        for action in plan:
+            if action.get("action") == "replace_clip":
+                clip = clip_by_id.get(action.get("clip_id"), {})
+                st.write(
+                    "- "
+                    + tr("Replace Clip Change").format(
+                        from_term=clip.get("search_term") or "?",
+                        to_term=action.get("new_search_term") or "?",
+                    )
+                )
+            elif action.get("action") == "edit_subtitle":
+                st.write(
+                    "- "
+                    + tr("Edit Subtitle Change").format(
+                        cue_index=action.get("cue_index", 0) + 1,
+                        new_text=action.get("new_text") or "",
+                    )
+                )
+
+        apply_col, cancel_col, _spacer_col = st.columns([1, 1, 2])
+        with apply_col:
+            if st.button(
+                tr("Apply"), key=f"edit_apply_plan_button_{task_id}", type="primary"
+            ):
+                st.session_state.pop(preview_key, None)
+                _submit_edit_and_track(task_id, tm.apply_edit_plan, plan)
+        with cancel_col:
+            if st.button(tr("Cancel"), key=f"edit_cancel_plan_button_{task_id}"):
+                st.session_state.pop(preview_key, None)
+                st.rerun()
+
+
+def _render_edit_clip_picker_section(task_id, clips):
+    st.markdown(f"**{tr('Clips')}**")
+    task_dir = utils.task_dir(task_id)
+    for i, clip in enumerate(clips):
+        clip_id = clip.get("id")
+        cols = st.columns([1, 2, 2, 1, 1])
+        with cols[0]:
+            thumbnail_rel = clip.get("thumbnail")
+            thumb_path = os.path.join(task_dir, thumbnail_rel) if thumbnail_rel else ""
+            if thumb_path and os.path.isfile(thumb_path):
+                st.image(thumb_path, use_container_width=True)
+        with cols[1]:
+            st.caption(
+                f"{clip.get('timeline_start', 0):.1f}s - {clip.get('timeline_end', 0):.1f}s"
+            )
+            st.write(clip.get("search_term") or tr("Unknown Search Term"))
+        with cols[2]:
+            new_term = st.text_input(
+                tr("New Search Term"),
+                key=f"edit_clip_replace_term_{task_id}_{clip_id}",
+                label_visibility="collapsed",
+                placeholder=tr("New Search Term"),
+            )
+        with cols[3]:
+            if st.button(
+                tr("Replace"),
+                key=f"edit_replace_button_{task_id}_{clip_id}",
+                disabled=not new_term.strip(),
+                use_container_width=True,
+            ):
+                _submit_edit_and_track(
+                    task_id, tm.regenerate_clip, clip_id, new_term.strip()
+                )
+        with cols[4]:
+            move_up_col, move_down_col = st.columns(2)
+            with move_up_col:
+                if st.button(
+                    "⬆️",
+                    key=f"edit_move_up_button_{task_id}_{clip_id}",
+                    disabled=(i == 0),
+                    use_container_width=True,
+                    help=tr("Move Up Help"),
+                ):
+                    _submit_edit_and_track(task_id, tm.reorder_clip, clip_id, "up")
+            with move_down_col:
+                if st.button(
+                    "⬇️",
+                    key=f"edit_move_down_button_{task_id}_{clip_id}",
+                    disabled=(i == len(clips) - 1),
+                    use_container_width=True,
+                    help=tr("Move Down Help"),
+                ):
+                    _submit_edit_and_track(task_id, tm.reorder_clip, clip_id, "down")
+    if clips:
+        st.caption(tr("Reorder Content Warning"))
+
+
+def _render_edit_subtitle_section(task_id, cues):
+    st.markdown(f"**{tr('Subtitle')}**")
+    for cue in cues:
+        cue_index = cue.get("index")
+        cols = st.columns([4, 1])
+        with cols[0]:
+            new_text = st.text_input(
+                f"{cue.get('start', 0):.1f}s - {cue.get('end', 0):.1f}s",
+                value=cue.get("text", ""),
+                key=f"edit_subtitle_cue_text_{task_id}_{cue_index}",
+            )
+        with cols[1]:
+            st.write("")
+            if st.button(
+                tr("Save"),
+                key=f"edit_subtitle_save_button_{task_id}_{cue_index}",
+                disabled=(new_text == cue.get("text", "")),
+                use_container_width=True,
+            ):
+                _submit_edit_and_track(
+                    task_id, tm.regenerate_subtitle_line, cue_index, new_text
+                )
+
+
+def _render_edit_history_section(task_id, pm):
+    st.markdown(f"**{tr('Edit History')}**")
+    history = pm.get_history()
+    if len(history) <= 1:
+        st.caption(tr("No Edits Yet"))
+        return
+
+    if st.button(tr("Undo Last Edit"), key=f"edit_undo_last_button_{task_id}"):
+        _submit_edit_and_track(task_id, tm.undo_last_edit)
+
+    for entry in reversed(history):
+        revision = entry.get("revision", 0)
+        operation = entry.get("operation")
+        detail = entry.get("detail") or {}
+        cols = st.columns([5, 1])
+        with cols[0]:
+            st.write(f"`v{revision}` {_describe_edit_history_entry(operation, detail)}")
+        with cols[1]:
+            if operation != "generated" and st.button(
+                tr("Restore"),
+                key=f"edit_restore_button_{task_id}_{revision}",
+                use_container_width=True,
+            ):
+                _submit_edit_and_track(task_id, tm.restore_to_revision, revision)
+
+
+def _describe_edit_history_entry(operation, detail):
+    if operation == "generated":
+        return tr("History Generated")
+    if operation == "replace_clip":
+        return tr("History Replace Clip").format(
+            from_term=detail.get("from_term") or "?", to_term=detail.get("to_term") or "?"
+        )
+    if operation == "edit_subtitle":
+        return tr("History Edit Subtitle").format(
+            cue_index=int(detail.get("cue_index", 0)) + 1
+        )
+    if operation == "reorder_clip":
+        return tr("History Reorder Clip").format(
+            search_term=detail.get("search_term") or "?"
+        )
+    if operation == "batch_edit":
+        replaced = len(detail.get("replaced_clips") or [])
+        edited = len(detail.get("edited_subtitles") or [])
+        return tr("History Batch Edit").format(replaced=replaced, edited=edited)
+    return str(operation)
+
+
+def _render_edit_panel(task_id):
+    """Post-generation Edit panel (plan Part 2§H): free-text batch edit, manual clip picker,
+    manual subtitle editor, and revision history/undo/restore — all gated behind
+    ProjectManager's cross-process lock so two browser sessions (or the WebUI process and a
+    script) can never edit the same task concurrently."""
+    pm = ProjectManager(task_id)
+    if not pm.exists():
+        return  # generated before this feature existed, or _initialize_edit_project failed
+
+    with st.expander(tr("Edit This Video")):
+        # Note: an edit submitted from THIS session is caught earlier, at the top of
+        # _render_generation_task_snapshot (before this function is even called) — reaching
+        # here means either no edit is in flight, or one is running that wasn't submitted by
+        # this browser session (caught by is_locked() below instead).
+        if pm.is_locked():
+            st.info(tr("Edit In Progress"))
+            return
+
+        try:
+            project = pm.load()
+        except FileNotFoundError:
+            return
+
+        clips = project.get("clips", [])
+        subtitle_rel = project.get("subtitle")
+        subtitle_path = os.path.join(pm.task_dir, subtitle_rel) if subtitle_rel else ""
+        cues = voice.read_subtitle_cues(subtitle_path) if subtitle_path else []
+
+        _render_edit_free_text_section(task_id, clips, cues)
+        st.divider()
+        _render_edit_clip_picker_section(task_id, clips)
+        if cues:
+            st.divider()
+            _render_edit_subtitle_section(task_id, cues)
+        st.divider()
+        _render_edit_history_section(task_id, pm)
 
 
 @st.fragment(run_every=webui_task.TASK_LOG_REFRESH_INTERVAL_SECONDS)
@@ -2497,6 +2797,25 @@ def _render_video_settings(panel, params):
                 options=[1, 2, 3, 4, 5],
                 default_value=1,
                 key="video_count_select",
+            )
+
+            target_length_key = localized_widget_key("target_video_length_slider")
+            # 0 表示不限制（沿用脚本/音频原本的时长）；控件创建前统一归一化，
+            # 避免旧任务或 API 参数带入超出 slider 范围的值。
+            st.session_state[target_length_key] = max(
+                0, min(120, int(st.session_state.get(target_length_key, 0) or 0))
+            )
+            target_video_length_value = st.slider(
+                tr("Target Video Length"),
+                min_value=0,
+                max_value=120,
+                step=1,
+                format="%d s",
+                key=target_length_key,
+                help=tr("Target Video Length Help"),
+            )
+            params.target_video_length = (
+                target_video_length_value if target_video_length_value > 0 else None
             )
 
             video_codec_options = [
@@ -4041,8 +4360,15 @@ def _render_generation_controls(
                 f"task_id={task_id}, duration={reusable_voice_preview['duration']:.2f}s"
             )
 
+        # Checked BEFORE submission — see webui_task.queue_status()'s docstring for why a
+        # queued task otherwise looks identical to one that started immediately.
+        starts_immediately, tasks_ahead = webui_task.queue_status()
+
         try:
-            st.toast(tr("Generating Video"))
+            if starts_immediately:
+                st.toast(tr("Generating Video"))
+            else:
+                st.toast(tr("Video Queued").format(tasks_ahead=tasks_ahead))
             logger.info(tr("Start Generating Video"))
             logger.info(utils.to_json(params))
             webui_task.submit_generation(
@@ -4057,7 +4383,12 @@ def _render_generation_controls(
             st.stop()
 
         st.session_state["current_generation_task_id"] = task_id
-        logger.info(f"WebUI generation task submitted: task_id={task_id}")
+        if not starts_immediately:
+            st.session_state["current_generation_task_queued_ahead"] = tasks_ahead
+        logger.info(
+            f"WebUI generation task submitted: task_id={task_id}, "
+            f"starts_immediately={starts_immediately}, tasks_ahead={tasks_ahead}"
+        )
 
     _render_current_generation_task()
     return start_button
