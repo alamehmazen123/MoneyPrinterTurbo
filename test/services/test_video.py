@@ -312,6 +312,147 @@ class TestVideoService(unittest.TestCase):
                 else:
                     audio_loop.assert_not_called()
 
+    def test_generate_video_includes_logo_overlay_without_subtitles(self):
+        """Regression test: the logo composite must NOT be nested inside the subtitle-only
+        branch — before the refactor, a logo with subtitles disabled would have been silently
+        skipped since CompositeVideoClip() was only ever called inside `if subtitle_path...`."""
+        params = vd.VideoParams(
+            video_subject="test",
+            subtitle_enabled=False,
+            bgm_type="",
+            logo_enabled=True,
+            logo_file="/fake/logo.png",
+        )
+        source_video = _FakeMoviePyClip()
+        voice_source = _FakeMoviePyClip()
+        composited = _FakeMoviePyClip()
+        final_video = _FakeMoviePyClip()
+        composited.with_audio_result = final_video
+        fake_logo_clip = _FakeMoviePyClip()
+
+        with (
+            patch.object(vd, "_open_video_clip_quietly", return_value=source_video),
+            patch.object(vd, "AudioFileClip", return_value=voice_source),
+            patch.object(
+                vd.logo_service, "resolve_logo_file", return_value="/fake/logo.png"
+            ),
+            patch.object(vd, "_build_logo_clip", return_value=fake_logo_clip) as build_logo,
+            patch.object(vd, "CompositeVideoClip", return_value=composited) as composite,
+            patch.object(vd, "_write_videofile_with_codec_fallback") as writer,
+            patch.object(vd, "_get_configured_video_codec", return_value="libx264"),
+        ):
+            result = vd.generate_video(
+                video_path="combined.mp4",
+                audio_path="voice.mp3",
+                subtitle_path="",
+                output_file="final.mp4",
+                params=params,
+            )
+
+        self.assertTrue(result)
+        composite.assert_called_once_with([source_video, fake_logo_clip])
+        build_logo.assert_called_once()
+        self.assertEqual(build_logo.call_args.args[0], "/fake/logo.png")
+        self.assertEqual(build_logo.call_args.args[3], "top_right")
+        writer.assert_called_once()
+        self.assertEqual(composited.close_calls, 1)
+
+    def test_generate_video_skips_composite_when_no_subtitle_and_no_logo(self):
+        """The common case (no subtitles, no logo) must not call CompositeVideoClip at all —
+        behavior unchanged from before the logo feature existed."""
+        params = vd.VideoParams(
+            video_subject="test", subtitle_enabled=False, bgm_type="", logo_enabled=False,
+        )
+        source_video = _FakeMoviePyClip()
+        voice_source = _FakeMoviePyClip()
+        final_video = _FakeMoviePyClip()
+        source_video.with_audio_result = final_video
+
+        with (
+            patch.object(vd, "_open_video_clip_quietly", return_value=source_video),
+            patch.object(vd, "AudioFileClip", return_value=voice_source),
+            patch.object(vd, "CompositeVideoClip") as composite,
+            patch.object(vd, "_write_videofile_with_codec_fallback") as writer,
+            patch.object(vd, "_get_configured_video_codec", return_value="libx264"),
+        ):
+            result = vd.generate_video(
+                video_path="combined.mp4",
+                audio_path="voice.mp3",
+                subtitle_path="",
+                output_file="final.mp4",
+                params=params,
+            )
+
+        self.assertTrue(result)
+        composite.assert_not_called()
+        writer.assert_called_once()
+
+    def test_generate_video_skips_logo_gracefully_when_path_is_invalid(self):
+        """An unresolvable logo_file (e.g. tampered/outside the uploaded-logo directory) must
+        degrade to "no overlay," never fail the whole render."""
+        params = vd.VideoParams(
+            video_subject="test",
+            subtitle_enabled=False,
+            bgm_type="",
+            logo_enabled=True,
+            logo_file="../../etc/passwd.png",
+        )
+        source_video = _FakeMoviePyClip()
+        voice_source = _FakeMoviePyClip()
+        final_video = _FakeMoviePyClip()
+        source_video.with_audio_result = final_video
+
+        with (
+            patch.object(vd, "_open_video_clip_quietly", return_value=source_video),
+            patch.object(vd, "AudioFileClip", return_value=voice_source),
+            patch.object(
+                vd.logo_service,
+                "resolve_logo_file",
+                side_effect=ValueError("unsupported logo file path"),
+            ),
+            patch.object(vd, "CompositeVideoClip") as composite,
+            patch.object(vd, "_write_videofile_with_codec_fallback") as writer,
+            patch.object(vd, "_get_configured_video_codec", return_value="libx264"),
+        ):
+            result = vd.generate_video(
+                video_path="combined.mp4",
+                audio_path="voice.mp3",
+                subtitle_path="",
+                output_file="final.mp4",
+                params=params,
+            )
+
+        self.assertTrue(result)
+        composite.assert_not_called()
+        writer.assert_called_once()
+
+    def test_build_logo_clip_positions_all_four_corners_within_bounds(self):
+        """Real ImageClip/resize/position math (no mocking) — confirms the logo never lands
+        outside the video frame and preserves aspect ratio when scaled."""
+        video_width, video_height = 1080, 1920
+        for position in ("top_left", "top_right", "bottom_left", "bottom_right"):
+            with self.subTest(position=position):
+                clip = vd._build_logo_clip(
+                    self.test_img_path, video_width, video_height, position,
+                    scale_pct=0.15, margin_pct=3.0, opacity=0.8, duration=5.0,
+                )
+                self.assertIsNotNone(clip)
+                x, y = clip.pos(0)
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x + clip.w, video_width)
+                self.assertLessEqual(y + clip.h, video_height)
+                self.assertAlmostEqual(clip.w, video_width * 0.15, delta=1)
+                self.assertEqual(clip.duration, 5.0)
+                clip.close()
+
+    def test_build_logo_clip_returns_none_for_unreadable_file(self):
+        clip = vd._build_logo_clip(
+            "/definitely/does/not/exist.png", 1080, 1920, "top_right",
+            scale_pct=0.15, margin_pct=3.0, opacity=1.0, duration=5.0,
+        )
+        self.assertIsNone(clip)
+
     def test_preprocess_video(self):
         if not os.path.exists(self.test_img_path):
             self.fail(f"test image not found: {self.test_img_path}")

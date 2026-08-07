@@ -620,6 +620,22 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
     return subtitle_path
 
 
+def _probe_local_materials_duration(local_paths: list[str]) -> float:
+    """Sums real per-clip durations for a list of already-preprocessed local material paths, so
+    the "Combine Pexels & Local" source can hand Pexels a reduced download budget reflecting
+    footage the user already supplied — same probing pattern already used by
+    regenerate_clip/apply_edit_plan for replacement-clip durations."""
+    total = 0.0
+    for path in local_paths:
+        try:
+            clip = video._open_video_clip_quietly(path)
+            total += clip.duration
+            video.close_clip(clip)
+        except Exception:
+            logger.warning(f"failed to probe local material duration: {path}")
+    return total
+
+
 def get_video_materials(task_id, params, video_terms, audio_duration):
     if params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
@@ -634,6 +650,46 @@ def get_video_materials(task_id, params, video_terms, audio_duration):
             )
             return None
         return [material_info.url for material_info in materials]
+    elif params.video_source == "pexels_and_local":
+        logger.info("\n\n## preprocess local materials")
+        local_materials = video.preprocess_video(
+            materials=params.video_materials, clip_duration=params.video_clip_duration
+        )
+        local_paths = [material_info.url for material_info in local_materials]
+        local_duration = _probe_local_materials_duration(local_paths)
+
+        total_budget = audio_duration * params.video_count
+        remaining_budget = max(0.0, total_budget - local_duration)
+        downloaded_videos = []
+        if remaining_budget > 0:
+            logger.info(
+                f"\n\n## downloading remaining videos from pexels "
+                f"(local footage already covers {local_duration:.1f}s of {total_budget:.1f}s)"
+            )
+            downloaded_videos = material.download_videos(
+                task_id=task_id,
+                search_terms=video_terms,
+                source="pexels",
+                video_aspect=params.video_aspect,
+                video_concat_mode=(
+                    VideoConcatMode.sequential
+                    if params.match_materials_to_script
+                    else params.video_concat_mode
+                ),
+                audio_duration=remaining_budget,
+                max_clip_duration=params.video_clip_duration,
+                match_script_order=params.match_materials_to_script,
+            ) or []
+
+        combined = local_paths + downloaded_videos
+        if not combined:
+            _mark_task_failed(
+                task_id,
+                "materials",
+                "no usable local or Pexels materials found",
+            )
+            return None
+        return combined
     else:
         logger.info(f"\n\n## downloading videos from {params.video_source}")
         # 顺序匹配模式只在用户显式开启时生效。这里强制素材下载按关键词顺序

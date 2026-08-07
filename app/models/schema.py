@@ -111,6 +111,16 @@ class VideoParams(BaseModel):
     video_music_prompt: str = Field(default="", max_length=2000)
     sonilo_bgm_prompt: str = Field(default="", max_length=2000)
 
+    # Logo/watermark overlay — composited onto the final export only (see
+    # video.py's generate_video()), never onto individual clips. logo_enabled is the single
+    # gate: when False, every other logo_* field is ignored at render time regardless of value.
+    logo_enabled: Optional[bool] = False
+    logo_file: Optional[str] = ""  # path to the saved logo image
+    logo_position: Optional[str] = "top_right"  # top_left | top_right | bottom_left | bottom_right
+    logo_scale: Optional[float] = 0.15  # logo width as a fraction of video width
+    logo_opacity: Optional[float] = 1.0
+    logo_margin: Optional[float] = 3.0  # % of video width, margin from the chosen corner
+
     subtitle_enabled: Optional[bool] = True
     subtitle_position: Optional[str] = config.ui.get("subtitle_position", "bottom")  # top, bottom, center, custom
     custom_position: float = config.ui.get("custom_position", 70.0)

@@ -2735,5 +2735,110 @@ class TestApplyEditPlan(unittest.TestCase):
         self.assertFalse(self.pm.is_locked())
 
 
+class TestGetVideoMaterialsCombined(unittest.TestCase):
+    """get_video_materials()'s "pexels_and_local" branch (Combine Pexels & Local video source).
+    Mocks video.preprocess_video (local material prep), video._open_video_clip_quietly/
+    close_clip (duration probing), and material.download_videos (the Pexels half) — no real
+    ffmpeg/network calls."""
+
+    def setUp(self):
+        self.task_id = "combined-materials-test"
+        self.params = VideoParams(
+            video_subject="test",
+            video_source="pexels_and_local",
+            video_aspect="9:16",
+            video_clip_duration=3,
+            video_count=1,
+        )
+
+    def _fake_local_materials(self, paths_and_durations):
+        return [
+            MaterialInfo(provider="local", url=path, duration=int(duration))
+            for path, duration in paths_and_durations
+        ]
+
+    def test_combines_local_and_pexels_paths(self):
+        local_materials = self._fake_local_materials([("local1.mp4", 4.0)])
+        fake_clip = MagicMock()
+        fake_clip.duration = 4.0
+
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=local_materials),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4", "pexels2.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["local1.mp4", "pexels1.mp4", "pexels2.mp4"])
+        # 10s total budget - 4s already covered by local footage = 6s remaining for Pexels.
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 6.0)
+        self.assertEqual(download_videos.call_args.kwargs["source"], "pexels")
+        self.assertEqual(download_videos.call_args.kwargs["search_terms"], ["beach"])
+
+    def test_skips_pexels_download_when_local_footage_covers_full_budget(self):
+        local_materials = self._fake_local_materials([("local1.mp4", 12.0)])
+        fake_clip = MagicMock()
+        fake_clip.duration = 12.0
+
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=local_materials),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(tm.material, "download_videos") as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["local1.mp4"])
+        download_videos.assert_not_called()
+
+    def test_fails_when_no_local_and_no_pexels_materials_found(self):
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=[]),
+            patch.object(tm.material, "download_videos", return_value=[]),
+            patch.object(tm, "_mark_task_failed") as mark_failed,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertIsNone(result)
+        mark_failed.assert_called_once()
+        self.assertEqual(mark_failed.call_args.args[1], "materials")
+
+    def test_succeeds_with_only_pexels_when_no_local_materials_uploaded(self):
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=[]),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["pexels1.mp4"])
+        # No local footage probed, so the full budget goes to Pexels.
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 10.0)
+
+    def test_duration_probe_failure_treats_that_clip_as_zero_duration(self):
+        """A local clip that fails to open (corrupt file, unsupported codec) must not crash the
+        whole flow — it's still included in the timeline, just doesn't reduce the Pexels
+        budget."""
+        local_materials = self._fake_local_materials([("broken.mp4", 0.0)])
+
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=local_materials),
+            patch.object(
+                tm.video, "_open_video_clip_quietly", side_effect=RuntimeError("corrupt file")
+            ),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["broken.mp4", "pexels1.mp4"])
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 10.0)
+
+
 if __name__ == "__main__":
     unittest.main()

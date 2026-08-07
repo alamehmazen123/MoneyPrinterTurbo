@@ -11,7 +11,7 @@ from moviepy.video.io.VideoFileClip import VideoFileClip
 
 from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect, VideoConcatMode
-from app.services import material_cache, task_artifacts
+from app.services import cache_manager, material_cache, task_artifacts
 from app.utils import utils
 
 # Thread-safe counter for API key rotation
@@ -766,6 +766,14 @@ def download_videos(
     max_clip_duration: int = 5,
     match_script_order: bool = False,
 ) -> List[str]:
+    # 节流触发的自动清理：storage/cache_videos/ 之前只能靠 WebUI 的手动清理按钮
+    # 回收空间，长期无人干预运行会无限增长。这里只清理 30 天以上的旧文件，且
+    # 每小时最多真正扫描一次目录，不影响正常下载路径的性能。
+    try:
+        cache_manager.maybe_auto_clean_video_cache()
+    except Exception as exc:
+        logger.warning(f"automatic video cache cleanup failed: {exc}")
+
     provider = "pexels"
     remote_search_videos = search_videos_pexels
     if source == "pixabay":

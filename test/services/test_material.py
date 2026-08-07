@@ -1069,5 +1069,36 @@ class TestCoverrProvider(unittest.TestCase):
         self.assertEqual(result, ["/tmp/coverr-saved.mp4"])
 
 
+class TestDownloadVideosTriggersAutoCacheCleanup(unittest.TestCase):
+    """download_videos() must trigger the throttled automatic video-cache eviction
+    (cache_manager.maybe_auto_clean_video_cache) on every call — the throttle itself lives in
+    cache_manager and is tested there; this only checks the trigger wiring."""
+
+    def test_calls_auto_cleanup_once_per_invocation(self):
+        with patch.object(
+            material.cache_manager, "maybe_auto_clean_video_cache"
+        ) as auto_cleanup:
+            # Empty search_terms short-circuits the whole search/download loop, so this
+            # exercises only the cleanup trigger — no network or filesystem I/O.
+            result = material.download_videos(
+                task_id="cleanup-trigger-test", search_terms=[], source="pexels",
+            )
+
+        auto_cleanup.assert_called_once_with()
+        self.assertEqual(result, [])
+
+    def test_auto_cleanup_failure_does_not_break_material_download(self):
+        with patch.object(
+            material.cache_manager,
+            "maybe_auto_clean_video_cache",
+            side_effect=RuntimeError("disk error"),
+        ):
+            result = material.download_videos(
+                task_id="cleanup-trigger-failure-test", search_terms=[], source="pexels",
+            )
+
+        self.assertEqual(result, [])
+
+
 if __name__ == "__main__":
     unittest.main()

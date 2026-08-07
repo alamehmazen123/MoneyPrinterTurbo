@@ -40,6 +40,7 @@ from app.models.schema import (
     VideoTransitionMode,
 )
 from app.services import bgm as bgm_service
+from app.services import logo as logo_service
 from app.services.utils import video_effects
 from app.utils import file_security, utils
 
@@ -1147,6 +1148,48 @@ def subtitle_font_supports_text(font_path: str, text: str) -> bool:
     return _subtitle_font_supports_sample(font_path, sample)
 
 
+_LOGO_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right")
+
+
+def _build_logo_clip(
+    logo_path: str,
+    video_width: int,
+    video_height: int,
+    position: str,
+    scale_pct: float,
+    margin_pct: float,
+    opacity: float,
+    duration: float,
+) -> Optional[ImageClip]:
+    """Builds a single positioned/scaled/opacity-adjusted logo overlay layer for
+    generate_video()'s final composite. Returns None (logging a warning) instead of raising —
+    a bad/missing logo file must degrade to "no overlay," never fail the whole render, matching
+    this module's existing degrade-gracefully posture for optional layers (see BGM mixing in
+    generate_video(), which likewise never fails the video over a bad music file).
+    """
+    try:
+        clip = ImageClip(logo_path)
+        target_width = max(1, int(video_width * scale_pct))
+        clip = clip.resized(width=target_width)
+        clip = clip.with_opacity(max(0.0, min(1.0, opacity)))
+
+        margin_x = video_width * (margin_pct / 100.0)
+        margin_y = video_height * (margin_pct / 100.0)
+        if position == "top_left":
+            xy = (margin_x, margin_y)
+        elif position == "bottom_left":
+            xy = (margin_x, video_height - clip.h - margin_y)
+        elif position == "bottom_right":
+            xy = (video_width - clip.w - margin_x, video_height - clip.h - margin_y)
+        else:  # "top_right" and any unrecognized value fall back to the schema default corner
+            xy = (video_width - clip.w - margin_x, margin_y)
+
+        return clip.with_position(xy).with_duration(duration)
+    except Exception as exc:
+        logger.warning(f"failed to build logo overlay clip: {logo_path}, error: {exc}")
+        return None
+
+
 def generate_video(
     video_path: str,
     audio_path: str,
@@ -1369,6 +1412,12 @@ def generate_video(
                 font_size=params.font_size,
             )
 
+        # Subtitle text layers and the logo overlay are both optional layers stacked onto the
+        # same base clip — collected into one list so a single CompositeVideoClip() call handles
+        # every combination (subtitles only, logo only, both, or neither), rather than nesting
+        # the logo inside the subtitle-only branch and silently skipping it otherwise.
+        overlay_layers = [video_clip]
+
         if subtitle_path and os.path.exists(subtitle_path):
             sub = clip_stack.enter_context(
                 SubtitlesClip(
@@ -1377,11 +1426,35 @@ def generate_video(
                     make_textclip=make_textclip,
                 )
             )
-            text_clips = []
             for item in sub.subtitles:
-                clip = create_text_clip(subtitle_item=item)
-                text_clips.append(clip)
-            video_clip = CompositeVideoClip([video_clip, *text_clips])
+                overlay_layers.append(create_text_clip(subtitle_item=item))
+
+        if params.logo_enabled and params.logo_file:
+            try:
+                resolved_logo_path = logo_service.resolve_logo_file(params.logo_file)
+            except ValueError as exc:
+                logger.warning(
+                    f"skipping logo overlay, invalid logo path: {params.logo_file}, "
+                    f"error: {exc}"
+                )
+                resolved_logo_path = ""
+            if resolved_logo_path:
+                logo_clip = _build_logo_clip(
+                    resolved_logo_path,
+                    video_width,
+                    video_height,
+                    params.logo_position or "top_right",
+                    params.logo_scale if params.logo_scale is not None else 0.15,
+                    params.logo_margin if params.logo_margin is not None else 3.0,
+                    params.logo_opacity if params.logo_opacity is not None else 1.0,
+                    video_clip.duration,
+                )
+                if logo_clip is not None:
+                    overlay_layers.append(logo_clip)
+                    clip_stack.callback(logo_clip.close)
+
+        if len(overlay_layers) > 1:
+            video_clip = CompositeVideoClip(overlay_layers)
             clip_stack.callback(video_clip.close)
 
         bgm_enabled = bgm_service.should_use_bgm(
