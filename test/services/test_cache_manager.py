@@ -101,3 +101,67 @@ class TestVideoCacheManager(unittest.TestCase):
             cache_manager.clean_video_cache(-1)
         with self.assertRaises(ValueError):
             cache_manager.clean_video_cache(1.5)
+
+
+class TestAutomaticVideoCacheCleanup(unittest.TestCase):
+    """maybe_auto_clean_video_cache() — throttled auto-eviction called from
+    material.download_videos(), mirroring material_cache.py's
+    cleanup_expired_material_search_cache() throttle pattern."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.cache_dir = Path(self.temp_dir.name)
+        self.storage_patch = patch.object(
+            cache_manager.utils, "storage_dir", return_value=str(self.cache_dir)
+        )
+        self.storage_patch.start()
+        cache_manager._last_auto_cleanup_monotonic = None
+
+    def tearDown(self):
+        self.storage_patch.stop()
+        self.temp_dir.cleanup()
+        cache_manager._last_auto_cleanup_monotonic = None
+
+    def _create_cache_file(self, digest: str, size: int, mtime: float) -> Path:
+        path = self.cache_dir / f"vid-{digest}.mp4"
+        path.write_bytes(b"x" * size)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_first_call_scans_and_deletes_files_older_than_default_threshold(self):
+        now = 2_000_000_000.0
+        old_file = self._create_cache_file("a" * 32, 10, now - 40 * 86400)
+        recent_file = self._create_cache_file("b" * 32, 10, now - 2 * 86400)
+
+        with patch.object(cache_manager.time, "time", return_value=now):
+            result = cache_manager.maybe_auto_clean_video_cache()
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.deleted_count, 1)
+        self.assertFalse(old_file.exists())
+        self.assertTrue(recent_file.exists())
+
+    def test_second_call_within_throttle_window_does_nothing(self):
+        now = 2_000_000_000.0
+        old_file = self._create_cache_file("a" * 32, 10, now - 40 * 86400)
+
+        with patch.object(cache_manager.time, "time", return_value=now):
+            first_result = cache_manager.maybe_auto_clean_video_cache()
+            second_result = cache_manager.maybe_auto_clean_video_cache()
+
+        self.assertIsNotNone(first_result)
+        self.assertIsNone(second_result)
+        # First call already deleted it; the assertion here just confirms the second call
+        # didn't re-scan (which would be harmless but defeats the point of throttling).
+        self.assertFalse(old_file.exists())
+
+    def test_recent_files_are_never_touched_by_auto_cleanup(self):
+        """Auto-cleanup uses a conservative 30-day threshold — a file downloaded moments ago
+        for a task that might still be running must never be at risk."""
+        now = 2_000_000_000.0
+        recent_file = self._create_cache_file("c" * 32, 10, now - 60)
+
+        with patch.object(cache_manager.time, "time", return_value=now):
+            cache_manager.maybe_auto_clean_video_cache()
+
+        self.assertTrue(recent_file.exists())

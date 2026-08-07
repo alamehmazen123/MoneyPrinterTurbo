@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from app.services import task as tm
 from app.models.schema import MaterialInfo, VideoParams
+from app.services import task_artifacts
+from app.services.project_manager import ProjectManager
 from app.services.state import MemoryState, RedisState
 from app.utils import utils
 
@@ -85,6 +87,7 @@ class TestTaskService(unittest.TestCase):
             paragraph_number=2,
             video_script_prompt="语气轻松",
             custom_system_prompt="Only write short narration.",
+            target_seconds=None,
         )
 
     def test_generate_final_videos_forwards_clip_speed(self):
@@ -96,7 +99,9 @@ class TestTaskService(unittest.TestCase):
         )
 
         with (
-            patch.object(tm.video, "combine_videos") as combine_videos,
+            patch.object(
+                tm.video, "combine_videos", return_value=("combined.mp4", [])
+            ) as combine_videos,
             patch.object(tm.video, "generate_video"),
             patch.object(tm.sm.state, "update_task"),
         ):
@@ -121,7 +126,7 @@ class TestTaskService(unittest.TestCase):
         )
 
         with (
-            patch.object(tm.video, "combine_videos"),
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
             patch.object(
                 tm.sonilo,
                 "generate_bgm",
@@ -158,7 +163,7 @@ class TestTaskService(unittest.TestCase):
         )
 
         with (
-            patch.object(tm.video, "combine_videos"),
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
             patch.object(
                 tm.elevenlabs_music,
                 "generate_bgm",
@@ -192,7 +197,7 @@ class TestTaskService(unittest.TestCase):
         params = VideoParams(video_subject="test", bgm_type="elevenlabs")
 
         with (
-            patch.object(tm.video, "combine_videos"),
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
             patch.object(
                 tm.elevenlabs_music,
                 "generate_bgm",
@@ -224,7 +229,7 @@ class TestTaskService(unittest.TestCase):
         params = VideoParams(video_subject="test", bgm_type="sonilo")
 
         with (
-            patch.object(tm.video, "combine_videos"),
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
             patch.object(
                 tm.sonilo,
                 "generate_bgm",
@@ -258,7 +263,7 @@ class TestTaskService(unittest.TestCase):
         )
 
         with (
-            patch.object(tm.video, "combine_videos"),
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
             patch.object(tm.sonilo, "generate_bgm") as generate_bgm,
             patch.object(tm.video, "generate_video", return_value=True) as generate,
             patch.object(tm.sm.state, "update_task"),
@@ -282,7 +287,7 @@ class TestTaskService(unittest.TestCase):
         params = VideoParams(video_subject="test", bgm_type="sonilo")
 
         with (
-            patch.object(tm.video, "combine_videos"),
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
             patch.object(
                 tm.sonilo,
                 "generate_bgm",
@@ -567,6 +572,91 @@ class TestTaskService(unittest.TestCase):
         failed_task = state.get_task(task_id)
         self.assertEqual(failed_task["failed_stage"], "audio")
         self.assertIn("does not exist", failed_task["error"])
+
+    def test_apply_video_length_cap_noop_when_no_target_set(self):
+        task_id = "test-length-cap-no-target"
+        task_dir = utils.task_dir(task_id)
+        audio_file = os.path.join(task_dir, "audio.mp3")
+        Path(audio_file).write_bytes(b"fake audio")
+        params = VideoParams(video_subject="x", video_script="", target_video_length=None)
+
+        try:
+            with patch.object(tm.voice, "trim_audio_file") as trim:
+                result_file, result_duration, capped = tm._apply_video_length_cap(
+                    task_id, audio_file, 20, params
+                )
+            trim.assert_not_called()
+        finally:
+            shutil.rmtree(task_dir, ignore_errors=True)
+
+        self.assertFalse(capped)
+        self.assertEqual(result_duration, 20)
+        self.assertTrue(result_file.endswith(os.path.join("audio", "working.mp3")))
+
+    def test_apply_video_length_cap_noop_when_under_target(self):
+        task_id = "test-length-cap-under-target"
+        task_dir = utils.task_dir(task_id)
+        audio_file = os.path.join(task_dir, "audio.mp3")
+        Path(audio_file).write_bytes(b"fake audio")
+        params = VideoParams(video_subject="x", video_script="", target_video_length=30)
+
+        try:
+            with patch.object(tm.voice, "trim_audio_file") as trim:
+                result_file, result_duration, capped = tm._apply_video_length_cap(
+                    task_id, audio_file, 10, params
+                )
+            trim.assert_not_called()
+        finally:
+            shutil.rmtree(task_dir, ignore_errors=True)
+
+        self.assertFalse(capped)
+        self.assertEqual(result_duration, 10)
+
+    def test_apply_video_length_cap_trims_when_over_target(self):
+        task_id = "test-length-cap-over-target"
+        task_dir = utils.task_dir(task_id)
+        audio_file = os.path.join(task_dir, "audio.mp3")
+        Path(audio_file).write_bytes(b"fake audio")
+        params = VideoParams(video_subject="x", video_script="", target_video_length=15)
+
+        def fake_trim(src, dst, target_seconds):
+            Path(dst).write_bytes(b"trimmed audio")
+            return True
+
+        try:
+            with patch.object(tm.voice, "trim_audio_file", side_effect=fake_trim) as trim:
+                result_file, result_duration, capped = tm._apply_video_length_cap(
+                    task_id, audio_file, 40, params
+                )
+        finally:
+            shutil.rmtree(task_dir, ignore_errors=True)
+
+        trim.assert_called_once()
+        called_target = trim.call_args.args[2]
+        self.assertEqual(called_target, 15)
+        self.assertTrue(capped)
+        self.assertEqual(result_duration, 15)
+        self.assertTrue(result_file.endswith(os.path.join("audio", "working.mp3")))
+
+    def test_apply_video_length_cap_falls_back_to_uncapped_on_trim_failure(self):
+        # A real ffmpeg failure must not silently drop the audio — the task should still
+        # complete with the original (uncapped) length rather than a missing/broken file.
+        task_id = "test-length-cap-trim-fails"
+        task_dir = utils.task_dir(task_id)
+        audio_file = os.path.join(task_dir, "audio.mp3")
+        Path(audio_file).write_bytes(b"fake audio")
+        params = VideoParams(video_subject="x", video_script="", target_video_length=15)
+
+        try:
+            with patch.object(tm.voice, "trim_audio_file", return_value=False):
+                result_file, result_duration, capped = tm._apply_video_length_cap(
+                    task_id, audio_file, 40, params
+                )
+        finally:
+            shutil.rmtree(task_dir, ignore_errors=True)
+
+        self.assertFalse(capped)
+        self.assertEqual(result_duration, 40)
 
     def test_generate_subtitle_uses_whisper_for_custom_audio_without_sub_maker(self):
         """
@@ -1583,7 +1673,1172 @@ class TestTaskService(unittest.TestCase):
         )
         result = tm.start(task_id=task_id, params=params)
         print(result)
-    
+
+
+class TestRegenerateClip(unittest.TestCase):
+    """regenerate_clip() — the post-generation Edit feature's replace-one-clip flow (see
+    ProjectManager, the approved plan's Part 2§C). Uses a REAL ProjectManager against a real
+    temp task directory (it's already thoroughly tested on its own), mocking only the
+    expensive/network/ffmpeg collaborators: material.fetch_single_replacement_clip,
+    video._open_video_clip_quietly, video._prepare_clip_for_slot, video.recombine_clips."""
+
+    def setUp(self):
+        self.task_id = f"regen-clip-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+        self.state = MemoryState()
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        os.makedirs(os.path.join(self.task_dir, "audio"), exist_ok=True)
+        os.makedirs(os.path.join(self.task_dir, "clips"), exist_ok=True)
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "clips/clip-002.mp4", "subtitle.srt", "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=10.0,
+            subtitle_path="subtitle.srt",
+            clips=[
+                {"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                 "provider": "pexels", "duration": 5.0,
+                 "timeline_start": 0.0, "timeline_end": 5.0},
+                {"id": "clip-b", "file": "clips/clip-002.mp4", "search_term": "hospital",
+                 "provider": "pexels", "duration": 5.0,
+                 "timeline_start": 5.0, "timeline_end": 10.0},
+            ],
+            export_path="final-1.mp4",
+        )
+
+        script_data = {
+            "script": "test script",
+            "search_terms": ["doctor", "hospital"],
+            "params": VideoParams(
+                video_subject="test", video_aspect="9:16", video_source="pexels",
+            ).model_dump(mode="json"),
+        }
+        task_artifacts.write_script_data(self.task_id, script_data)
+
+    def _patched(self, *, fetch_result="DEFAULT", recombine_side_effect=None):
+        replacement_source = os.path.join(self.task_dir, "replacement-source.mp4")
+        Path(replacement_source).write_bytes(b"fake replacement")
+
+        if fetch_result == "DEFAULT":
+            fetch_result = {
+                "local_path": replacement_source,
+                "source_record": {
+                    "search_term": "surgeon", "provider": "pexels", "asset_id": "999",
+                },
+            }
+
+        fake_probe_clip = MagicMock()
+        fake_probe_clip.duration = 6.0
+
+        def fake_prepare_clip_for_slot(*args, **kwargs):
+            output_path = args[-1] if args else kwargs.get("output_path")
+            Path(output_path).write_bytes(b"prepared replacement clip")
+            fake = MagicMock()
+            fake.duration = 5.0
+            return fake
+
+        default_combined = os.path.join(self.task_dir, "exports", "combined_v1.mp4")
+        default_export = os.path.join(self.task_dir, "exports", "final_v1.mp4")
+
+        def fake_recombine_clips(*args, **kwargs):
+            if recombine_side_effect is not None:
+                raise recombine_side_effect
+            os.makedirs(os.path.dirname(default_export), exist_ok=True)
+            Path(default_combined).write_bytes(b"fake combined")
+            Path(default_export).write_bytes(b"fake export")
+            return default_combined, default_export
+
+        return (
+            patch.object(tm.material, "fetch_single_replacement_clip", return_value=fetch_result),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_probe_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(
+                tm.video, "_prepare_clip_for_slot", side_effect=fake_prepare_clip_for_slot
+            ),
+            patch.object(tm.video, "recombine_clips", side_effect=fake_recombine_clips),
+            patch.object(tm.sm, "state", self.state),
+        )
+
+    def test_regenerate_clip_success_commits_new_revision(self):
+        self._init_real_project()
+        patches = self._patched()
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 1)
+        replaced = self.pm.get_clip("clip-a")
+        self.assertEqual(replaced["search_term"], "surgeon")
+        self.assertEqual(replaced["provider"], "pexels")
+        # The untouched clip must be exactly unchanged.
+        self.assertEqual(self.pm.get_clip("clip-b")["search_term"], "hospital")
+        self.assertEqual(len(project["exports"]), 2)
+        history = self.pm.get_history()
+        self.assertEqual(history[-1]["operation"], "replace_clip")
+        self.assertEqual(history[-1]["detail"]["from_term"], "doctor")
+        self.assertEqual(history[-1]["detail"]["to_term"], "surgeon")
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_COMPLETE)
+
+    def test_regenerate_clip_preserves_video_subject_from_original_generation(self):
+        """MemoryState.update_task() replaces the whole task dict rather than merging — a naive
+        state=PROCESSING/COMPLETE transition inside an edit would silently erase video_subject,
+        breaking the WebUI's download filename after a successful edit. regenerate_clip must
+        carry it forward explicitly."""
+        self._init_real_project()
+        self.state.update_task(
+            self.task_id, state=tm.const.TASK_STATE_COMPLETE, progress=100,
+            videos=["final-1.mp4"], video_subject="beach safety tips",
+        )
+        patches = self._patched()
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["video_subject"], "beach safety tips")
+
+    def test_regenerate_clip_fails_when_no_project_exists(self):
+        # No _init_real_project() call — task has no project.json at all.
+        patches = self._patched()
+        with patches[5]:
+            result = tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+
+        self.assertFalse(result)
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_regenerate_clip_fails_for_unknown_clip_id(self):
+        self._init_real_project()
+        patches = self._patched()
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.regenerate_clip(self.task_id, "does-not-exist", "surgeon")
+
+        self.assertFalse(result)
+        # project.json must be completely untouched.
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_regenerate_clip_fails_when_no_replacement_found(self):
+        self._init_real_project()
+        patches = self._patched(fetch_result=None)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.regenerate_clip(self.task_id, "clip-a", "nonexistent thing")
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")
+
+    def test_regenerate_clip_render_failure_leaves_project_untouched(self):
+        """The core transactionality guarantee: render first, commit second. A render failure
+        must never bump the revision, change the clip's recorded search_term, or add a bogus
+        export entry."""
+        self._init_real_project()
+        patches = self._patched(recombine_side_effect=RuntimeError("ffmpeg exploded"))
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+
+        self.assertFalse(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 0)
+        self.assertEqual(len(project["exports"]), 1)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_regenerate_clip_fails_immediately_when_already_locked(self):
+        self._init_real_project()
+        self.pm.acquire_lock()
+        try:
+            patches = self._patched()
+            with patches[0] as fetch_mock, patches[1], patches[2], patches[3], patches[4], patches[5]:
+                result = tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+            fetch_mock.assert_not_called()
+            self.assertFalse(result)
+            self.assertEqual(self.pm.load()["project_revision"], 0)
+        finally:
+            self.pm.release_lock()
+
+    def test_regenerate_clip_releases_lock_after_success(self):
+        self._init_real_project()
+        patches = self._patched()
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_regenerate_clip_releases_lock_after_failure(self):
+        self._init_real_project()
+        patches = self._patched(recombine_side_effect=RuntimeError("boom"))
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            tm.regenerate_clip(self.task_id, "clip-a", "surgeon")
+
+        self.assertFalse(self.pm.is_locked())
+
+
+class TestRegenerateSubtitleLine(unittest.TestCase):
+    """regenerate_subtitle_line() — the post-generation Edit feature's subtitle text-fix flow
+    (plan Part 2§D). Uses a REAL ProjectManager + real .srt parsing (voice.py's helpers are
+    already unit-tested on their own), mocking only video.generate_video (the actual ffmpeg
+    render)."""
+
+    def setUp(self):
+        self.task_id = f"regen-sub-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+        self.state = MemoryState()
+        self.original_srt_content = (
+            "1\n00:00:00,000 --> 00:00:02,000\nOriginal first line\n\n"
+            "2\n00:00:02,000 --> 00:00:04,000\nOriginal second line\n"
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "combined-1.mp4", "subtitle.srt", "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            if name == "subtitle.srt":
+                Path(full_path).write_text(self.original_srt_content, encoding="utf-8")
+            else:
+                Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=4.0,
+            subtitle_path="subtitle.srt",
+            clips=[{"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                    "provider": "pexels", "duration": 4.0,
+                    "timeline_start": 0.0, "timeline_end": 4.0}],
+            export_path="final-1.mp4",
+            combined_video="combined-1.mp4",
+        )
+
+        task_artifacts.write_script_data(self.task_id, {
+            "script": "test script",
+            "search_terms": ["doctor"],
+            "params": VideoParams(video_subject="test", video_aspect="9:16").model_dump(mode="json"),
+        })
+
+    def _patched(self, generate_video_side_effect=None, write_output=True):
+        def fake_generate_video(*args, output_file=None, **kwargs):
+            if generate_video_side_effect is not None:
+                raise generate_video_side_effect
+            if write_output:
+                os.makedirs(os.path.dirname(output_file), exist_ok=True)
+                Path(output_file).write_bytes(b"fake rendered export")
+            return True
+
+        return (
+            patch.object(tm.video, "generate_video", side_effect=fake_generate_video),
+            patch.object(tm.sm, "state", self.state),
+        )
+
+    def test_regenerate_subtitle_line_success_commits_new_revision(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.regenerate_subtitle_line(self.task_id, 1, "Corrected second line")
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 1)
+        self.assertEqual(project["subtitle"], os.path.join("exports", "subtitle_v1.srt"))
+        cues = tm.voice.read_subtitle_cues(os.path.join(self.task_dir, project["subtitle"]))
+        self.assertEqual(cues[0]["text"], "Original first line")
+        self.assertEqual(cues[1]["text"], "Corrected second line")
+        history = self.pm.get_history()
+        self.assertEqual(history[-1]["operation"], "edit_subtitle")
+        self.assertEqual(history[-1]["detail"]["from_text"], "Original second line")
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_COMPLETE)
+
+    def test_regenerate_subtitle_line_never_mutates_original_file_in_place(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            tm.regenerate_subtitle_line(self.task_id, 0, "Changed")
+
+        original_path = os.path.join(self.task_dir, "subtitle.srt")
+        with open(original_path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), self.original_srt_content)
+
+    def test_regenerate_subtitle_line_fails_when_no_project_exists(self):
+        p1, p2 = self._patched()
+        with p2:
+            result = tm.regenerate_subtitle_line(self.task_id, 0, "x")
+
+        self.assertFalse(result)
+        self.assertEqual(self.state.get_task(self.task_id)["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_regenerate_subtitle_line_fails_for_out_of_range_cue_index(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.regenerate_subtitle_line(self.task_id, 99, "x")
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_regenerate_subtitle_line_render_failure_leaves_project_untouched(self):
+        self._init_real_project()
+        p1, p2 = self._patched(generate_video_side_effect=RuntimeError("ffmpeg exploded"))
+        with p1, p2:
+            result = tm.regenerate_subtitle_line(self.task_id, 0, "x")
+
+        self.assertFalse(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 0)
+        self.assertEqual(project["subtitle"], "subtitle.srt")
+        # The render-before-commit ordering must also mean no orphaned subtitle_v1.srt gets
+        # referenced anywhere, even though write_subtitle_cue_text ran before the failed render.
+        self.assertEqual(len(project["exports"]), 1)
+
+    def test_regenerate_subtitle_line_fails_immediately_when_already_locked(self):
+        self._init_real_project()
+        self.pm.acquire_lock()
+        try:
+            p1, p2 = self._patched()
+            with p1 as generate_mock, p2:
+                result = tm.regenerate_subtitle_line(self.task_id, 0, "x")
+            generate_mock.assert_not_called()
+            self.assertFalse(result)
+        finally:
+            self.pm.release_lock()
+
+    def test_regenerate_subtitle_line_releases_lock_after_success(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            tm.regenerate_subtitle_line(self.task_id, 0, "x")
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_regenerate_subtitle_line_releases_lock_after_failure(self):
+        self._init_real_project()
+        p1, p2 = self._patched(generate_video_side_effect=RuntimeError("boom"))
+        with p1, p2:
+            tm.regenerate_subtitle_line(self.task_id, 0, "x")
+
+        self.assertFalse(self.pm.is_locked())
+
+
+class TestReorderClip(unittest.TestCase):
+    """reorder_clip() — the post-generation Edit feature's Move Up/Down flow (plan Part 2§F).
+    Uses a REAL ProjectManager against a real temp task directory, mocking only
+    video.recombine_clips (the actual ffmpeg render)."""
+
+    def setUp(self):
+        self.task_id = f"reorder-clip-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+        self.state = MemoryState()
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "clips/clip-002.mp4", "clips/clip-003.mp4", "subtitle.srt", "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=15.0,
+            subtitle_path="subtitle.srt",
+            clips=[
+                {"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                 "provider": "pexels", "duration": 5.0,
+                 "timeline_start": 0.0, "timeline_end": 5.0},
+                {"id": "clip-b", "file": "clips/clip-002.mp4", "search_term": "hospital",
+                 "provider": "pexels", "duration": 5.0,
+                 "timeline_start": 5.0, "timeline_end": 10.0},
+                {"id": "clip-c", "file": "clips/clip-003.mp4", "search_term": "nurse",
+                 "provider": "pexels", "duration": 5.0,
+                 "timeline_start": 10.0, "timeline_end": 15.0},
+            ],
+            export_path="final-1.mp4",
+        )
+
+        task_artifacts.write_script_data(self.task_id, {
+            "script": "test script",
+            "search_terms": ["doctor", "hospital", "nurse"],
+            "params": VideoParams(
+                video_subject="test", video_aspect="9:16", video_source="pexels",
+            ).model_dump(mode="json"),
+        })
+
+    def _patched(self, recombine_side_effect=None):
+        default_combined = os.path.join(self.task_dir, "exports", "combined_v1.mp4")
+        default_export = os.path.join(self.task_dir, "exports", "final_v1.mp4")
+
+        def fake_recombine_clips(*args, **kwargs):
+            if recombine_side_effect is not None:
+                raise recombine_side_effect
+            os.makedirs(os.path.dirname(default_export), exist_ok=True)
+            Path(default_combined).write_bytes(b"fake combined")
+            Path(default_export).write_bytes(b"fake export")
+            return default_combined, default_export
+
+        return (
+            patch.object(tm.video, "recombine_clips", side_effect=fake_recombine_clips),
+            patch.object(tm.sm, "state", self.state),
+        )
+
+    def test_reorder_clip_moves_clip_up(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.reorder_clip(self.task_id, "clip-b", "up")
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        ids = [c["id"] for c in project["clips"]]
+        self.assertEqual(ids, ["clip-b", "clip-a", "clip-c"])
+        # Duration-preserving: timeline recomputed, but total length and each clip's own
+        # duration are unchanged.
+        moved = self.pm.get_clip("clip-b")
+        self.assertEqual(moved["timeline_start"], 0.0)
+        self.assertEqual(moved["timeline_end"], 5.0)
+        self.assertEqual(project["clips"][-1]["timeline_end"], 15.0)
+        self.assertEqual(project["project_revision"], 1)
+        history = self.pm.get_history()
+        self.assertEqual(history[-1]["operation"], "reorder_clip")
+        self.assertEqual(history[-1]["detail"]["clip_id"], "clip-b")
+        self.assertEqual(history[-1]["detail"]["direction"], "up")
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_COMPLETE)
+
+    def test_reorder_clip_moves_clip_down(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.reorder_clip(self.task_id, "clip-a", "down")
+
+        self.assertTrue(result)
+        ids = [c["id"] for c in self.pm.load()["clips"]]
+        self.assertEqual(ids, ["clip-b", "clip-a", "clip-c"])
+
+    def test_reorder_clip_fails_at_start_of_timeline(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.reorder_clip(self.task_id, "clip-a", "up")
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_reorder_clip_fails_at_end_of_timeline(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.reorder_clip(self.task_id, "clip-c", "down")
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_reorder_clip_rejects_invalid_direction(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1 as recombine_mock, p2:
+            result = tm.reorder_clip(self.task_id, "clip-b", "sideways")
+
+        recombine_mock.assert_not_called()
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_reorder_clip_fails_when_no_project_exists(self):
+        p1, p2 = self._patched()
+        with p2:
+            result = tm.reorder_clip(self.task_id, "clip-a", "up")
+
+        self.assertFalse(result)
+        self.assertEqual(self.state.get_task(self.task_id)["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_reorder_clip_fails_for_unknown_clip_id(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            result = tm.reorder_clip(self.task_id, "does-not-exist", "up")
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_reorder_clip_render_failure_leaves_project_untouched(self):
+        """The transactionality guarantee: render first, swap+commit second. A render failure
+        must never bump the revision or change clip order."""
+        self._init_real_project()
+        p1, p2 = self._patched(recombine_side_effect=RuntimeError("ffmpeg exploded"))
+        with p1, p2:
+            result = tm.reorder_clip(self.task_id, "clip-b", "up")
+
+        self.assertFalse(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 0)
+        self.assertEqual(len(project["exports"]), 1)
+        ids = [c["id"] for c in project["clips"]]
+        self.assertEqual(ids, ["clip-a", "clip-b", "clip-c"])
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_reorder_clip_fails_immediately_when_already_locked(self):
+        self._init_real_project()
+        self.pm.acquire_lock()
+        try:
+            p1, p2 = self._patched()
+            with p1 as recombine_mock, p2:
+                result = tm.reorder_clip(self.task_id, "clip-b", "up")
+            recombine_mock.assert_not_called()
+            self.assertFalse(result)
+            self.assertEqual(self.pm.load()["project_revision"], 0)
+        finally:
+            self.pm.release_lock()
+
+    def test_reorder_clip_releases_lock_after_success(self):
+        self._init_real_project()
+        p1, p2 = self._patched()
+        with p1, p2:
+            tm.reorder_clip(self.task_id, "clip-b", "up")
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_reorder_clip_releases_lock_after_failure(self):
+        self._init_real_project()
+        p1, p2 = self._patched(recombine_side_effect=RuntimeError("boom"))
+        with p1, p2:
+            tm.reorder_clip(self.task_id, "clip-b", "up")
+
+        self.assertFalse(self.pm.is_locked())
+
+
+class TestUndoLastEdit(unittest.TestCase):
+    """undo_last_edit() — the post-generation Edit feature's undo flow (plan Part 2§G). A thin
+    task.py wrapper around the already-tested ProjectManager.undo_last_edit()/restore_revision():
+    no rendering happens here, so no video/ffmpeg collaborators need mocking — just real
+    ProjectManager state against a real temp task directory."""
+
+    def setUp(self):
+        self.task_id = f"undo-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+        self.state = MemoryState()
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "subtitle.srt", "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=5.0,
+            subtitle_path="subtitle.srt",
+            clips=[{"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                    "provider": "pexels", "duration": 5.0,
+                    "timeline_start": 0.0, "timeline_end": 5.0}],
+            export_path="final-1.mp4",
+        )
+
+    def _commit_one_edit(self):
+        """Simulate a completed edit (regenerate_clip/reorder_clip/regenerate_subtitle_line all
+        follow this exact commit_export shape) so there's a revision 1 to undo back from."""
+        export_path = os.path.join(self.task_dir, "exports", "final_v1.mp4")
+        os.makedirs(os.path.dirname(export_path), exist_ok=True)
+        Path(export_path).write_bytes(b"fake edited export")
+        self.pm.update_clip("clip-a", search_term="surgeon")
+        self.pm.commit_export(
+            os.path.join("exports", "final_v1.mp4"),
+            "replace_clip",
+            {"clip_id": "clip-a", "from_term": "doctor", "to_term": "surgeon"},
+        )
+
+    def test_undo_restores_previous_revision(self):
+        self._init_real_project()
+        self._commit_one_edit()
+
+        with patch.object(tm.sm, "state", self.state):
+            result = tm.undo_last_edit(self.task_id)
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 0)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")
+        self.assertEqual(project["exports"], ["final-1.mp4"])
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_COMPLETE)
+        self.assertEqual(
+            task_state["videos"], [os.path.join(self.task_dir, "final-1.mp4")]
+        )
+
+    def test_undo_preserves_video_subject_from_original_generation(self):
+        self._init_real_project()
+        self._commit_one_edit()
+        self.state.update_task(
+            self.task_id, state=tm.const.TASK_STATE_COMPLETE, progress=100,
+            videos=["exports/final_v1.mp4"], video_subject="beach safety tips",
+        )
+
+        with patch.object(tm.sm, "state", self.state):
+            tm.undo_last_edit(self.task_id)
+
+        self.assertEqual(self.state.get_task(self.task_id)["video_subject"], "beach safety tips")
+
+    def test_undo_fails_when_no_project_exists(self):
+        with patch.object(tm.sm, "state", self.state):
+            result = tm.undo_last_edit(self.task_id)
+
+        self.assertFalse(result)
+        self.assertEqual(self.state.get_task(self.task_id)["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_undo_fails_when_already_at_revision_zero(self):
+        self._init_real_project()
+        with patch.object(tm.sm, "state", self.state):
+            result = tm.undo_last_edit(self.task_id)
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+        self.assertEqual(self.state.get_task(self.task_id)["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_undo_fails_immediately_when_already_locked(self):
+        self._init_real_project()
+        self._commit_one_edit()
+        self.pm.acquire_lock()
+        try:
+            with patch.object(tm.sm, "state", self.state):
+                result = tm.undo_last_edit(self.task_id)
+            self.assertFalse(result)
+            self.assertEqual(self.pm.load()["project_revision"], 1)
+        finally:
+            self.pm.release_lock()
+
+    def test_undo_releases_lock_after_success(self):
+        self._init_real_project()
+        self._commit_one_edit()
+        with patch.object(tm.sm, "state", self.state):
+            tm.undo_last_edit(self.task_id)
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_undo_releases_lock_after_failure(self):
+        self._init_real_project()
+        with patch.object(tm.sm, "state", self.state):
+            tm.undo_last_edit(self.task_id)
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_undo_twice_undoes_two_separate_edits(self):
+        self._init_real_project()
+        self._commit_one_edit()
+        # Second edit: another replace, landing on revision 2.
+        export_path_2 = os.path.join(self.task_dir, "exports", "final_v2.mp4")
+        os.makedirs(os.path.dirname(export_path_2), exist_ok=True)
+        Path(export_path_2).write_bytes(b"fake second edit export")
+        self.pm.update_clip("clip-a", search_term="nurse")
+        self.pm.commit_export(
+            os.path.join("exports", "final_v2.mp4"),
+            "replace_clip",
+            {"clip_id": "clip-a", "from_term": "surgeon", "to_term": "nurse"},
+        )
+        self.assertEqual(self.pm.load()["project_revision"], 2)
+
+        with patch.object(tm.sm, "state", self.state):
+            self.assertTrue(tm.undo_last_edit(self.task_id))
+            self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "surgeon")
+            self.assertTrue(tm.undo_last_edit(self.task_id))
+            self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")
+
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+
+class TestRestoreToRevision(unittest.TestCase):
+    """restore_to_revision() — the WebUI history panel's per-entry "Restore" button (plan Part
+    2§G/§H), as opposed to undo_last_edit's step-back-one shortcut. Same thin-wrapper-around-
+    ProjectManager pattern: no rendering, just a real ProjectManager against a real temp task
+    directory."""
+
+    def setUp(self):
+        self.task_id = f"restore-rev-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+        self.state = MemoryState()
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "subtitle.srt", "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=5.0,
+            subtitle_path="subtitle.srt",
+            clips=[{"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                    "provider": "pexels", "duration": 5.0,
+                    "timeline_start": 0.0, "timeline_end": 5.0}],
+            export_path="final-1.mp4",
+        )
+
+    def _commit_edit(self, revision, term):
+        export_path = os.path.join(self.task_dir, "exports", f"final_v{revision}.mp4")
+        os.makedirs(os.path.dirname(export_path), exist_ok=True)
+        Path(export_path).write_bytes(b"fake edited export")
+        self.pm.update_clip("clip-a", search_term=term)
+        self.pm.commit_export(
+            os.path.join("exports", f"final_v{revision}.mp4"),
+            "replace_clip",
+            {"clip_id": "clip-a", "to_term": term},
+        )
+
+    def test_restore_jumps_directly_to_an_arbitrary_past_revision(self):
+        self._init_real_project()
+        self._commit_edit(1, "surgeon")
+        self._commit_edit(2, "nurse")
+        self.assertEqual(self.pm.load()["project_revision"], 2)
+
+        with patch.object(tm.sm, "state", self.state):
+            result = tm.restore_to_revision(self.task_id, 0)
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 0)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")
+        task_state = self.state.get_task(self.task_id)
+        self.assertEqual(task_state["state"], tm.const.TASK_STATE_COMPLETE)
+        self.assertEqual(
+            task_state["videos"], [os.path.join(self.task_dir, "final-1.mp4")]
+        )
+
+    def test_restore_preserves_video_subject_from_original_generation(self):
+        self._init_real_project()
+        self._commit_edit(1, "surgeon")
+        self.state.update_task(
+            self.task_id, state=tm.const.TASK_STATE_COMPLETE, progress=100,
+            videos=["exports/final_v1.mp4"], video_subject="beach safety tips",
+        )
+
+        with patch.object(tm.sm, "state", self.state):
+            tm.restore_to_revision(self.task_id, 0)
+
+        self.assertEqual(self.state.get_task(self.task_id)["video_subject"], "beach safety tips")
+
+    def test_restore_fails_for_nonexistent_revision(self):
+        self._init_real_project()
+        self._commit_edit(1, "surgeon")
+
+        with patch.object(tm.sm, "state", self.state):
+            result = tm.restore_to_revision(self.task_id, 99)
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 1)
+        self.assertEqual(self.state.get_task(self.task_id)["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_restore_fails_when_no_project_exists(self):
+        with patch.object(tm.sm, "state", self.state):
+            result = tm.restore_to_revision(self.task_id, 0)
+
+        self.assertFalse(result)
+
+    def test_restore_fails_immediately_when_already_locked(self):
+        self._init_real_project()
+        self._commit_edit(1, "surgeon")
+        self.pm.acquire_lock()
+        try:
+            with patch.object(tm.sm, "state", self.state):
+                result = tm.restore_to_revision(self.task_id, 0)
+            self.assertFalse(result)
+            self.assertEqual(self.pm.load()["project_revision"], 1)
+        finally:
+            self.pm.release_lock()
+
+    def test_restore_releases_lock_after_success(self):
+        self._init_real_project()
+        self._commit_edit(1, "surgeon")
+        with patch.object(tm.sm, "state", self.state):
+            tm.restore_to_revision(self.task_id, 0)
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_restore_releases_lock_after_failure(self):
+        self._init_real_project()
+        self._commit_edit(1, "surgeon")
+        with patch.object(tm.sm, "state", self.state):
+            tm.restore_to_revision(self.task_id, 99)
+
+        self.assertFalse(self.pm.is_locked())
+
+
+class TestApplyEditPlan(unittest.TestCase):
+    """apply_edit_plan() — the free-text/LLM multi-action batch executor (plan Part 2§E). A REAL
+    ProjectManager against a real temp task directory with 2 clips + a 2-cue subtitle, mocking
+    only the expensive/network/ffmpeg collaborators, same as TestRegenerateClip."""
+
+    def setUp(self):
+        self.task_id = f"apply-plan-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+        self.state = MemoryState()
+        self.original_srt_content = (
+            "1\n00:00:00,000 --> 00:00:02,500\nFirst line\n\n"
+            "2\n00:00:02,500 --> 00:00:05,000\nSecond line\n"
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "clips/clip-002.mp4", "subtitle.srt", "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            if name == "subtitle.srt":
+                Path(full_path).write_text(self.original_srt_content, encoding="utf-8")
+            else:
+                Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=5.0,
+            subtitle_path="subtitle.srt",
+            clips=[
+                {"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                 "provider": "pexels", "duration": 2.5,
+                 "timeline_start": 0.0, "timeline_end": 2.5},
+                {"id": "clip-b", "file": "clips/clip-002.mp4", "search_term": "hospital",
+                 "provider": "pexels", "duration": 2.5,
+                 "timeline_start": 2.5, "timeline_end": 5.0},
+            ],
+            export_path="final-1.mp4",
+        )
+        task_artifacts.write_script_data(self.task_id, {
+            "script": "test script",
+            "search_terms": ["doctor", "hospital"],
+            "params": VideoParams(
+                video_subject="test", video_aspect="9:16", video_source="pexels",
+            ).model_dump(mode="json"),
+        })
+
+    def _patched(self, *, fetch_result="DEFAULT", recombine_side_effect=None):
+        replacement_source = os.path.join(self.task_dir, "replacement-source.mp4")
+        Path(replacement_source).write_bytes(b"fake replacement")
+
+        if fetch_result == "DEFAULT":
+            fetch_result = {
+                "local_path": replacement_source,
+                "source_record": {
+                    "search_term": "surgeon", "provider": "pexels", "asset_id": "999",
+                },
+            }
+
+        fake_probe_clip = MagicMock()
+        fake_probe_clip.duration = 3.0
+
+        def fake_prepare_clip_for_slot(*args, **kwargs):
+            output_path = args[-1] if args else kwargs.get("output_path")
+            Path(output_path).write_bytes(b"prepared replacement clip")
+            fake = MagicMock()
+            fake.duration = 2.5
+            return fake
+
+        default_combined = os.path.join(self.task_dir, "exports", "combined_v1.mp4")
+        default_export = os.path.join(self.task_dir, "exports", "final_v1.mp4")
+
+        def fake_recombine_clips(*args, **kwargs):
+            if recombine_side_effect is not None:
+                raise recombine_side_effect
+            os.makedirs(os.path.dirname(default_export), exist_ok=True)
+            Path(default_combined).write_bytes(b"fake combined")
+            Path(default_export).write_bytes(b"fake export")
+            return default_combined, default_export
+
+        return (
+            patch.object(tm.material, "fetch_single_replacement_clip", return_value=fetch_result),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_probe_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(
+                tm.video, "_prepare_clip_for_slot", side_effect=fake_prepare_clip_for_slot
+            ),
+            patch.object(tm.video, "recombine_clips", side_effect=fake_recombine_clips),
+            patch.object(tm.sm, "state", self.state),
+        )
+
+    def test_apply_plan_with_only_a_replace_clip_action(self):
+        self._init_real_project()
+        patches = self._patched()
+        actions = [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"}]
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 1)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "surgeon")
+        self.assertEqual(self.pm.get_clip("clip-b")["search_term"], "hospital")
+        self.assertEqual(project["subtitle"], "subtitle.srt")  # untouched — no subtitle actions
+        history = self.pm.get_history()
+        self.assertEqual(history[-1]["operation"], "batch_edit")
+        self.assertEqual(len(history[-1]["detail"]["replaced_clips"]), 1)
+        self.assertEqual(history[-1]["detail"]["edited_subtitles"], [])
+
+    def test_apply_plan_with_only_an_edit_subtitle_action(self):
+        self._init_real_project()
+        patches = self._patched()
+        actions = [{"action": "edit_subtitle", "cue_index": 1, "new_text": "Corrected"}]
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        self.assertEqual(project["subtitle"], os.path.join("exports", "subtitle_v1.srt"))
+        cues = tm.voice.read_subtitle_cues(os.path.join(self.task_dir, project["subtitle"]))
+        self.assertEqual(cues[0]["text"], "First line")
+        self.assertEqual(cues[1]["text"], "Corrected")
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")  # untouched
+
+    def test_apply_plan_with_mixed_clip_and_subtitle_actions_commits_once(self):
+        self._init_real_project()
+        patches = self._patched()
+        actions = [
+            {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"},
+            {"action": "edit_subtitle", "cue_index": 0, "new_text": "Corrected first"},
+        ]
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertTrue(result)
+        project = self.pm.load()
+        # ONE commit for the whole batch, not two.
+        self.assertEqual(project["project_revision"], 1)
+        self.assertEqual(len(project["exports"]), 2)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "surgeon")
+        cues = tm.voice.read_subtitle_cues(os.path.join(self.task_dir, project["subtitle"]))
+        self.assertEqual(cues[0]["text"], "Corrected first")
+        history = self.pm.get_history()
+        self.assertEqual(len(history), 2)  # "generated" + this one batch entry
+        self.assertEqual(history[-1]["operation"], "batch_edit")
+
+    def test_apply_plan_ignores_actions_referencing_unknown_targets(self):
+        self._init_real_project()
+        patches = self._patched()
+        actions = [
+            {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"},
+            {"action": "replace_clip", "clip_id": "does-not-exist", "new_search_term": "x"},
+            {"action": "edit_subtitle", "cue_index": 99, "new_text": "unreachable"},
+        ]
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertTrue(result)
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "surgeon")
+        self.assertEqual(self.pm.load()["subtitle"], "subtitle.srt")  # cue 99 silently dropped
+
+    def test_apply_plan_fails_when_no_actionable_changes(self):
+        self._init_real_project()
+        patches = self._patched()
+        actions = [{"action": "replace_clip", "clip_id": "does-not-exist", "new_search_term": "x"}]
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertFalse(result)
+        self.assertEqual(self.pm.load()["project_revision"], 0)
+
+    def test_apply_plan_fails_when_no_project_exists(self):
+        patches = self._patched()
+        with patches[5]:
+            result = tm.apply_edit_plan(self.task_id, [{"action": "replace_clip",
+                                                          "clip_id": "clip-a",
+                                                          "new_search_term": "x"}])
+
+        self.assertFalse(result)
+        self.assertEqual(self.state.get_task(self.task_id)["state"], tm.const.TASK_STATE_FAILED)
+
+    def test_apply_plan_render_failure_leaves_project_untouched(self):
+        self._init_real_project()
+        patches = self._patched(recombine_side_effect=RuntimeError("ffmpeg exploded"))
+        actions = [
+            {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"},
+            {"action": "edit_subtitle", "cue_index": 0, "new_text": "Corrected first"},
+        ]
+
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertFalse(result)
+        project = self.pm.load()
+        self.assertEqual(project["project_revision"], 0)
+        self.assertEqual(project["subtitle"], "subtitle.srt")
+        self.assertEqual(self.pm.get_clip("clip-a")["search_term"], "doctor")
+        with open(os.path.join(self.task_dir, "subtitle.srt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), self.original_srt_content)
+
+    def test_apply_plan_fails_immediately_when_already_locked(self):
+        self._init_real_project()
+        self.pm.acquire_lock()
+        try:
+            patches = self._patched()
+            actions = [{"action": "replace_clip", "clip_id": "clip-a",
+                        "new_search_term": "surgeon"}]
+            with patches[0] as fetch_mock, patches[1], patches[2], patches[3], patches[4], patches[5]:
+                result = tm.apply_edit_plan(self.task_id, actions)
+            fetch_mock.assert_not_called()
+            self.assertFalse(result)
+        finally:
+            self.pm.release_lock()
+
+    def test_apply_plan_releases_lock_after_success(self):
+        self._init_real_project()
+        patches = self._patched()
+        actions = [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"}]
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertFalse(self.pm.is_locked())
+
+    def test_apply_plan_releases_lock_after_failure(self):
+        self._init_real_project()
+        patches = self._patched(recombine_side_effect=RuntimeError("boom"))
+        actions = [{"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"}]
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            tm.apply_edit_plan(self.task_id, actions)
+
+        self.assertFalse(self.pm.is_locked())
+
+
+class TestGetVideoMaterialsCombined(unittest.TestCase):
+    """get_video_materials()'s "pexels_and_local" branch (Combine Pexels & Local video source).
+    Mocks video.preprocess_video (local material prep), video._open_video_clip_quietly/
+    close_clip (duration probing), and material.download_videos (the Pexels half) — no real
+    ffmpeg/network calls."""
+
+    def setUp(self):
+        self.task_id = "combined-materials-test"
+        self.params = VideoParams(
+            video_subject="test",
+            video_source="pexels_and_local",
+            video_aspect="9:16",
+            video_clip_duration=3,
+            video_count=1,
+        )
+
+    def _fake_local_materials(self, paths_and_durations):
+        return [
+            MaterialInfo(provider="local", url=path, duration=int(duration))
+            for path, duration in paths_and_durations
+        ]
+
+    def test_combines_local_and_pexels_paths(self):
+        local_materials = self._fake_local_materials([("local1.mp4", 4.0)])
+        fake_clip = MagicMock()
+        fake_clip.duration = 4.0
+
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=local_materials),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4", "pexels2.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["local1.mp4", "pexels1.mp4", "pexels2.mp4"])
+        # 10s total budget - 4s already covered by local footage = 6s remaining for Pexels.
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 6.0)
+        self.assertEqual(download_videos.call_args.kwargs["source"], "pexels")
+        self.assertEqual(download_videos.call_args.kwargs["search_terms"], ["beach"])
+
+    def test_skips_pexels_download_when_local_footage_covers_full_budget(self):
+        local_materials = self._fake_local_materials([("local1.mp4", 12.0)])
+        fake_clip = MagicMock()
+        fake_clip.duration = 12.0
+
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=local_materials),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(tm.material, "download_videos") as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["local1.mp4"])
+        download_videos.assert_not_called()
+
+    def test_fails_when_no_local_and_no_pexels_materials_found(self):
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=[]),
+            patch.object(tm.material, "download_videos", return_value=[]),
+            patch.object(tm, "_mark_task_failed") as mark_failed,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertIsNone(result)
+        mark_failed.assert_called_once()
+        self.assertEqual(mark_failed.call_args.args[1], "materials")
+
+    def test_succeeds_with_only_pexels_when_no_local_materials_uploaded(self):
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=[]),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["pexels1.mp4"])
+        # No local footage probed, so the full budget goes to Pexels.
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 10.0)
+
+    def test_duration_probe_failure_treats_that_clip_as_zero_duration(self):
+        """A local clip that fails to open (corrupt file, unsupported codec) must not crash the
+        whole flow — it's still included in the timeline, just doesn't reduce the Pexels
+        budget."""
+        local_materials = self._fake_local_materials([("broken.mp4", 0.0)])
+
+        with (
+            patch.object(tm.video, "preprocess_video", return_value=local_materials),
+            patch.object(
+                tm.video, "_open_video_clip_quietly", side_effect=RuntimeError("corrupt file")
+            ),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(self.task_id, self.params, ["beach"], 10.0)
+
+        self.assertEqual(result, ["broken.mp4", "pexels1.mp4"])
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1746,6 +1746,203 @@ def get_audio_duration(target: Union[str, SubMaker]) -> float:
         logger.error(f"Invalid target type: {type(target)}")
         return 0.0
 
+def trim_audio_file(src_path: str, dst_path: str, target_seconds: float) -> bool:
+    """Cuts src_path to at most target_seconds and writes the result to dst_path — src_path is
+    never modified. Used by the target-video-length hard cap (task.py) to produce
+    audio/working.mp3 from the untrimmed audio/original.mp3. Returns False (dst_path not
+    written) on any ffmpeg failure, so the caller can fall back to the uncapped original rather
+    than silently producing a broken/missing file."""
+    try:
+        command = [
+            utils.get_ffmpeg_binary(),
+            "-y",
+            "-i", src_path,
+            "-t", f"{target_seconds:.3f}",
+            dst_path,
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0 or not os.path.exists(dst_path):
+            logger.error(f"failed to trim audio file: {result.stderr}")
+            return False
+        return True
+    except Exception as e:
+        logger.error(f"failed to trim audio file: {str(e)}")
+        return False
+
+
+_SRT_TIMESTAMP_RE = re.compile(
+    r"(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2}),(\d{3})"
+)
+
+
+def _srt_timestamp_to_seconds(h, m, s, ms) -> float:
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+
+def _seconds_to_srt_timestamp(seconds: float) -> str:
+    seconds = max(0.0, seconds)
+    total_ms = round(seconds * 1000)
+    h, rem = divmod(total_ms, 3600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def trim_subtitle_file(subtitle_path: str, target_seconds: float) -> None:
+    """Drops any subtitle cue starting at/after target_seconds, and clamps the end time of a
+    cue that straddles the cutoff — keeps subtitles in sync after task.py hard-trims the audio
+    to the same target. Self-contained text edit; does not touch the cue-generation internals
+    elsewhere in this file. Silently no-ops if the file is missing or unparseable, matching this
+    file's existing graceful-degradation pattern (see e.g. get_audio_duration)."""
+    if not os.path.exists(subtitle_path):
+        return
+    try:
+        with open(subtitle_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception:
+        logger.warning(f"failed to read subtitle file for trimming: {subtitle_path}")
+        return
+
+    blocks = re.split(r"\n\s*\n", content.strip())
+    kept = []
+    for block in blocks:
+        lines = block.strip().splitlines()
+        if len(lines) < 2:
+            continue
+        ts_match = _SRT_TIMESTAMP_RE.search(lines[1])
+        if not ts_match:
+            continue
+        groups = ts_match.groups()
+        start = _srt_timestamp_to_seconds(*groups[0:4])
+        end = _srt_timestamp_to_seconds(*groups[4:8])
+        if start >= target_seconds:
+            continue
+        end = min(end, target_seconds)
+        new_ts_line = f"{_seconds_to_srt_timestamp(start)} --> {_seconds_to_srt_timestamp(end)}"
+        kept.append([new_ts_line] + lines[2:])
+
+    rewritten_lines = []
+    for i, block_lines in enumerate(kept, start=1):
+        rewritten_lines.append(str(i))
+        rewritten_lines.extend(block_lines)
+        rewritten_lines.append("")
+
+    try:
+        with open(subtitle_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(rewritten_lines).rstrip() + "\n")
+    except Exception:
+        logger.warning(f"failed to write trimmed subtitle file: {subtitle_path}")
+
+
+def read_subtitle_cues(subtitle_path: str) -> list[dict]:
+    """Parses an .srt file into [{"index", "start", "end", "text"}, ...] (seconds, not SRT
+    timestamps). Used by the Edit feature's regenerate_subtitle_line (task.py) and the LLM edit
+    router — both need to reference a specific cue by position. `index` is 0-based and
+    positional, not the SRT file's own 1-based numbering (which gets rewritten on every save —
+    see trim_subtitle_file/write_subtitle_cue_text — so it isn't a stable identifier)."""
+    if not os.path.exists(subtitle_path):
+        return []
+    try:
+        with open(subtitle_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception:
+        logger.warning(f"failed to read subtitle file: {subtitle_path}")
+        return []
+
+    cues = []
+    for block in re.split(r"\n\s*\n", content.strip()):
+        lines = block.strip().splitlines()
+        if len(lines) < 2:
+            continue
+        ts_match = _SRT_TIMESTAMP_RE.search(lines[1])
+        if not ts_match:
+            continue
+        groups = ts_match.groups()
+        cues.append(
+            {
+                "index": len(cues),
+                "start": _srt_timestamp_to_seconds(*groups[0:4]),
+                "end": _srt_timestamp_to_seconds(*groups[4:8]),
+                "text": "\n".join(lines[2:]),
+            }
+        )
+    return cues
+
+
+def write_subtitle_cue_text(
+    src_path: str, dst_path: str, cue_index: int, new_text: str
+) -> str | None:
+    """Writes a COPY of src_path to dst_path with exactly one cue's text replaced (timestamps
+    untouched) — never mutates src_path in place. Used by the Edit feature's
+    regenerate_subtitle_line (task.py) so a failed render can never leave the project's
+    "current" subtitle file out of sync with project.json, and so restore_revision can actually
+    restore old subtitle text (each revision gets its own subtitle file, the same way clips do,
+    rather than one shared mutable file every edit overwrites).
+
+    Returns the cue's OLD text on success (for the history/changelog entry), or None if
+    cue_index is out of range or the source couldn't be read — dst_path is not written in that
+    case."""
+    cues = read_subtitle_cues(src_path)
+    if cue_index < 0 or cue_index >= len(cues):
+        return None
+
+    old_text = cues[cue_index]["text"]
+    cues[cue_index]["text"] = new_text
+
+    if not _write_srt_cues(cues, dst_path):
+        return None
+    return old_text
+
+
+def _write_srt_cues(cues: list[dict], dst_path: str) -> bool:
+    """Shared rewrite step for write_subtitle_cue_text/write_subtitle_cue_texts — formats a cue
+    list (as returned by read_subtitle_cues, with 0+ text fields already edited in-memory by the
+    caller) back into standard 1-based-numbered .srt and writes it to dst_path."""
+    rewritten_lines = []
+    for i, cue in enumerate(cues, start=1):
+        rewritten_lines.append(str(i))
+        rewritten_lines.append(
+            f"{_seconds_to_srt_timestamp(cue['start'])} --> {_seconds_to_srt_timestamp(cue['end'])}"
+        )
+        rewritten_lines.extend(cue["text"].splitlines() or [""])
+        rewritten_lines.append("")
+
+    try:
+        os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+        with open(dst_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(rewritten_lines).rstrip() + "\n")
+    except Exception as e:
+        logger.error(f"failed to write patched subtitle file: {e}")
+        return False
+    return True
+
+
+def write_subtitle_cue_texts(
+    src_path: str, dst_path: str, edits: dict[int, str]
+) -> dict[int, str] | None:
+    """Batch version of write_subtitle_cue_text: applies MULTIPLE cue text edits in one pass,
+    writing a single new file (never mutates src_path). Used by the Edit feature's multi-action
+    batch executor (task.py's apply_edit_plan) so a free-text request touching several subtitle
+    lines produces one new subtitle file and one history entry, not one per cue.
+
+    Returns {cue_index: old_text, ...} for every edited cue on success, or None if ANY
+    cue_index in edits is out of range — all-or-nothing, since a partially applied batch would
+    leave the eventual commit_export() history entry describing edits that didn't actually
+    happen."""
+    cues = read_subtitle_cues(src_path)
+    for cue_index in edits:
+        if cue_index < 0 or cue_index >= len(cues):
+            return None
+
+    old_texts = {cue_index: cues[cue_index]["text"] for cue_index in edits}
+    for cue_index, new_text in edits.items():
+        cues[cue_index]["text"] = new_text
+
+    if not _write_srt_cues(cues, dst_path):
+        return None
+    return old_texts
+
+
 if __name__ == "__main__":
     voice_name = "zh-CN-XiaoxiaoMultilingualNeural-V2-Female"
     voice_name = parse_voice_name(voice_name)

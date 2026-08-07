@@ -312,6 +312,147 @@ class TestVideoService(unittest.TestCase):
                 else:
                     audio_loop.assert_not_called()
 
+    def test_generate_video_includes_logo_overlay_without_subtitles(self):
+        """Regression test: the logo composite must NOT be nested inside the subtitle-only
+        branch — before the refactor, a logo with subtitles disabled would have been silently
+        skipped since CompositeVideoClip() was only ever called inside `if subtitle_path...`."""
+        params = vd.VideoParams(
+            video_subject="test",
+            subtitle_enabled=False,
+            bgm_type="",
+            logo_enabled=True,
+            logo_file="/fake/logo.png",
+        )
+        source_video = _FakeMoviePyClip()
+        voice_source = _FakeMoviePyClip()
+        composited = _FakeMoviePyClip()
+        final_video = _FakeMoviePyClip()
+        composited.with_audio_result = final_video
+        fake_logo_clip = _FakeMoviePyClip()
+
+        with (
+            patch.object(vd, "_open_video_clip_quietly", return_value=source_video),
+            patch.object(vd, "AudioFileClip", return_value=voice_source),
+            patch.object(
+                vd.logo_service, "resolve_logo_file", return_value="/fake/logo.png"
+            ),
+            patch.object(vd, "_build_logo_clip", return_value=fake_logo_clip) as build_logo,
+            patch.object(vd, "CompositeVideoClip", return_value=composited) as composite,
+            patch.object(vd, "_write_videofile_with_codec_fallback") as writer,
+            patch.object(vd, "_get_configured_video_codec", return_value="libx264"),
+        ):
+            result = vd.generate_video(
+                video_path="combined.mp4",
+                audio_path="voice.mp3",
+                subtitle_path="",
+                output_file="final.mp4",
+                params=params,
+            )
+
+        self.assertTrue(result)
+        composite.assert_called_once_with([source_video, fake_logo_clip])
+        build_logo.assert_called_once()
+        self.assertEqual(build_logo.call_args.args[0], "/fake/logo.png")
+        self.assertEqual(build_logo.call_args.args[3], "top_right")
+        writer.assert_called_once()
+        self.assertEqual(composited.close_calls, 1)
+
+    def test_generate_video_skips_composite_when_no_subtitle_and_no_logo(self):
+        """The common case (no subtitles, no logo) must not call CompositeVideoClip at all —
+        behavior unchanged from before the logo feature existed."""
+        params = vd.VideoParams(
+            video_subject="test", subtitle_enabled=False, bgm_type="", logo_enabled=False,
+        )
+        source_video = _FakeMoviePyClip()
+        voice_source = _FakeMoviePyClip()
+        final_video = _FakeMoviePyClip()
+        source_video.with_audio_result = final_video
+
+        with (
+            patch.object(vd, "_open_video_clip_quietly", return_value=source_video),
+            patch.object(vd, "AudioFileClip", return_value=voice_source),
+            patch.object(vd, "CompositeVideoClip") as composite,
+            patch.object(vd, "_write_videofile_with_codec_fallback") as writer,
+            patch.object(vd, "_get_configured_video_codec", return_value="libx264"),
+        ):
+            result = vd.generate_video(
+                video_path="combined.mp4",
+                audio_path="voice.mp3",
+                subtitle_path="",
+                output_file="final.mp4",
+                params=params,
+            )
+
+        self.assertTrue(result)
+        composite.assert_not_called()
+        writer.assert_called_once()
+
+    def test_generate_video_skips_logo_gracefully_when_path_is_invalid(self):
+        """An unresolvable logo_file (e.g. tampered/outside the uploaded-logo directory) must
+        degrade to "no overlay," never fail the whole render."""
+        params = vd.VideoParams(
+            video_subject="test",
+            subtitle_enabled=False,
+            bgm_type="",
+            logo_enabled=True,
+            logo_file="../../etc/passwd.png",
+        )
+        source_video = _FakeMoviePyClip()
+        voice_source = _FakeMoviePyClip()
+        final_video = _FakeMoviePyClip()
+        source_video.with_audio_result = final_video
+
+        with (
+            patch.object(vd, "_open_video_clip_quietly", return_value=source_video),
+            patch.object(vd, "AudioFileClip", return_value=voice_source),
+            patch.object(
+                vd.logo_service,
+                "resolve_logo_file",
+                side_effect=ValueError("unsupported logo file path"),
+            ),
+            patch.object(vd, "CompositeVideoClip") as composite,
+            patch.object(vd, "_write_videofile_with_codec_fallback") as writer,
+            patch.object(vd, "_get_configured_video_codec", return_value="libx264"),
+        ):
+            result = vd.generate_video(
+                video_path="combined.mp4",
+                audio_path="voice.mp3",
+                subtitle_path="",
+                output_file="final.mp4",
+                params=params,
+            )
+
+        self.assertTrue(result)
+        composite.assert_not_called()
+        writer.assert_called_once()
+
+    def test_build_logo_clip_positions_all_four_corners_within_bounds(self):
+        """Real ImageClip/resize/position math (no mocking) — confirms the logo never lands
+        outside the video frame and preserves aspect ratio when scaled."""
+        video_width, video_height = 1080, 1920
+        for position in ("top_left", "top_right", "bottom_left", "bottom_right"):
+            with self.subTest(position=position):
+                clip = vd._build_logo_clip(
+                    self.test_img_path, video_width, video_height, position,
+                    scale_pct=0.15, margin_pct=3.0, opacity=0.8, duration=5.0,
+                )
+                self.assertIsNotNone(clip)
+                x, y = clip.pos(0)
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x + clip.w, video_width)
+                self.assertLessEqual(y + clip.h, video_height)
+                self.assertAlmostEqual(clip.w, video_width * 0.15, delta=1)
+                self.assertEqual(clip.duration, 5.0)
+                clip.close()
+
+    def test_build_logo_clip_returns_none_for_unreadable_file(self):
+        clip = vd._build_logo_clip(
+            "/definitely/does/not/exist.png", 1080, 1920, "top_right",
+            scale_pct=0.15, margin_pct=3.0, opacity=1.0, duration=5.0,
+        )
+        self.assertIsNone(clip)
+
     def test_preprocess_video(self):
         if not os.path.exists(self.test_img_path):
             self.fail(f"test image not found: {self.test_img_path}")
@@ -690,13 +831,14 @@ class TestVideoService(unittest.TestCase):
             with patch.object(vd, "AudioFileClip", return_value=_FakeAudioClip()):
                 # Use empty video_paths to avoid heavy video processing while
                 # still exercising transition mode normalization logic.
-                result = vd.combine_videos(
+                result_path, clip_records = vd.combine_videos(
                     combined_video_path=combined_video_path,
                     video_paths=[],
                     audio_file=audio_file,
                     video_transition_mode=None,
                 )
-                self.assertEqual(result, combined_video_path)
+                self.assertEqual(result_path, combined_video_path)
+                self.assertEqual(clip_records, [])
 
     def _capture_source_ranges_for_clip_speed(
         self,
@@ -850,7 +992,7 @@ class TestVideoService(unittest.TestCase):
                     ) as write_mock:
                         with patch.object(vd, "concat_video_clips_with_ffmpeg") as concat_mock:
                             with patch.object(vd, "delete_files"):
-                                result = vd.combine_videos(
+                                result_path, clip_records = vd.combine_videos(
                                     combined_video_path=combined_video_path,
                                     video_paths=list(video_durations.keys()),
                                     audio_file=os.path.join(temp_dir, "audio.mp3"),
@@ -860,8 +1002,9 @@ class TestVideoService(unittest.TestCase):
                                     max_clip_duration=10,
                                 )
 
-        self.assertEqual(result, combined_video_path)
+        self.assertEqual(result_path, combined_video_path)
         self.assertEqual(write_mock.call_count, 4)
+        self.assertEqual(len(clip_records), 4)
         self.assertEqual(concat_mock.call_args.kwargs["max_duration"], 10.0)
 
     def test_concat_video_clips_limits_output_to_audio_duration(self):
@@ -953,15 +1096,15 @@ class TestVideoService(unittest.TestCase):
         self.assertEqual(first_a_clip, full_clip)
     
     def test_wrap_text(self):
-        """test text wrapping function"""
+        """test text wrapping function (this fork only ships Arabic/English fonts)"""
         try:
-            font_path = os.path.join(utils.font_dir(), "STHeitiMedium.ttc")
+            font_path = os.path.join(utils.font_dir(), "tahoma.ttf")
             if not os.path.exists(font_path):
                 self.fail(f"font file not found: {font_path}")
-                
+
             # test english text wrapping
             test_text_en = "This is a test text for wrapping long sentences in english language"
-            
+
             wrapped_text_en, text_height_en = vd.wrap_text(
                 text=test_text_en,
                 max_width=300,
@@ -971,18 +1114,18 @@ class TestVideoService(unittest.TestCase):
             print(wrapped_text_en, text_height_en)
             # verify text is wrapped
             self.assertIn("\n", wrapped_text_en)
-            
-            # test chinese text wrapping
-            test_text_zh = "这是一段用来测试中文长句换行的文本内容，应该会根据宽度限制进行换行处理"
-            wrapped_text_zh, text_height_zh = vd.wrap_text(
-                text=test_text_zh,
+
+            # test arabic text wrapping
+            test_text_ar = "هذا نص تجريبي لاختبار التفاف الجمل الطويلة باللغة العربية ضمن العرض المتاح"
+            wrapped_text_ar, text_height_ar = vd.wrap_text(
+                text=test_text_ar,
                 max_width=300,
                 font=font_path,
                 fontsize=30
-            )   
-            print(wrapped_text_zh, text_height_zh)
-            # verify chinese text is wrapped
-            self.assertIn("\n", wrapped_text_zh)
+            )
+            print(wrapped_text_ar, text_height_ar)
+            # verify arabic text is wrapped
+            self.assertIn("\n", wrapped_text_ar)
         except Exception as e:
             self.fail(f"test wrap_text failed: {str(e)}")
 
@@ -1021,6 +1164,125 @@ class TestVideoService(unittest.TestCase):
                 with patch("sys.platform", platform):
                     result = vd._get_temp_audio_dir("/some/output/dir")
                     self.assertEqual(result, "/some/output/dir")
+
+
+class TestRecombineClips(unittest.TestCase):
+    """recombine_clips() — the post-generation Edit feature's re-assembly path (see the
+    approved plan, Part 2§B). Reuses concat_video_clips_with_ffmpeg + generate_video verbatim;
+    these tests exercise it with real short ffmpeg-generated clips/audio rather than mocks,
+    since its whole job is gluing two already-well-tested functions together correctly."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        ffmpeg = utils.get_ffmpeg_binary()
+        import subprocess
+
+        self.clip1 = os.path.join(self.tmp_dir, "clip-001.mp4")
+        self.clip2 = os.path.join(self.tmp_dir, "clip-002.mp4")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=red:s=1080x1920:d=2", self.clip1],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=blue:s=1080x1920:d=2", self.clip2],
+            check=True, capture_output=True,
+        )
+        self.audio = os.path.join(self.tmp_dir, "audio.mp3")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", self.audio],
+            check=True, capture_output=True,
+        )
+        self.subtitle = os.path.join(self.tmp_dir, "subtitle.srt")
+        with open(self.subtitle, "w", encoding="utf-8") as f:
+            f.write(
+                "1\n00:00:00,000 --> 00:00:02,000\nHello\n\n"
+                "2\n00:00:02,000 --> 00:00:04,000\nWorld\n"
+            )
+        self.params = vd.VideoParams(
+            video_subject="x", video_script="x", subtitle_enabled=True, video_aspect="9:16",
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_recombine_clips_writes_to_exports_with_version_in_filename(self):
+        combined_path, export_path = vd.recombine_clips(
+            clip_file_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            subtitle_path=self.subtitle,
+            output_dir=self.tmp_dir,
+            params=self.params,
+            export_version=3,
+        )
+
+        self.assertTrue(os.path.exists(export_path))
+        self.assertEqual(os.path.basename(export_path), "final_v3.mp4")
+        self.assertEqual(os.path.basename(os.path.dirname(export_path)), "exports")
+        # The pre-subtitle combined video must also be persisted (not a scratch temp file) —
+        # a later subtitle-only fix needs it to re-burn from without re-running concat.
+        self.assertTrue(os.path.exists(combined_path))
+        self.assertEqual(os.path.basename(combined_path), "combined_v3.mp4")
+        self.assertEqual(os.path.basename(os.path.dirname(combined_path)), "exports")
+
+    def test_recombine_clips_produces_a_playable_video_matching_clip_durations(self):
+        from moviepy import VideoFileClip
+
+        _combined_path, export_path = vd.recombine_clips(
+            clip_file_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            subtitle_path=self.subtitle,
+            output_dir=self.tmp_dir,
+            params=self.params,
+            export_version=1,
+        )
+
+        clip = VideoFileClip(export_path)
+        try:
+            # Two 2s clips concatenated, muxed against 4s of audio.
+            self.assertAlmostEqual(clip.duration, 4.0, delta=0.5)
+        finally:
+            vd.close_clip(clip)
+
+    def test_recombine_clips_does_not_touch_the_original_final_video(self):
+        # The original generation's own final-1.mp4 must stay exactly where the rest of the
+        # WebUI (task state, download buttons) already expects it — only edit-produced
+        # revisions live under exports/.
+        original_final = os.path.join(self.tmp_dir, "final-1.mp4")
+        with open(original_final, "wb") as f:
+            f.write(b"original video bytes - must survive untouched")
+
+        vd.recombine_clips(
+            clip_file_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            subtitle_path=self.subtitle,
+            output_dir=self.tmp_dir,
+            params=self.params,
+            export_version=2,
+        )
+
+        with open(original_final, "rb") as f:
+            self.assertEqual(f.read(), b"original video bytes - must survive untouched")
+
+    def test_recombine_clips_does_not_leave_stray_files_in_output_dir_root(self):
+        # Both outputs belong under exports/ — neither should leak into output_dir's root
+        # (where the original generation's own final-N.mp4/combined-N.mp4 already live).
+        before = set(os.listdir(self.tmp_dir))
+
+        vd.recombine_clips(
+            clip_file_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            subtitle_path=self.subtitle,
+            output_dir=self.tmp_dir,
+            params=self.params,
+            export_version=1,
+        )
+
+        after = set(os.listdir(self.tmp_dir))
+        self.assertEqual(after - before, {"exports"})
+
+        exports_dir = os.path.join(self.tmp_dir, "exports")
+        exported_files = sorted(os.listdir(exports_dir))
+        self.assertEqual(exported_files, ["combined_v1.mp4", "final_v1.mp4"])
 
 
 class TestMaterialResolutionTolerance(unittest.TestCase):

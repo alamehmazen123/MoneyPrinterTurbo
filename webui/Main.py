@@ -44,10 +44,12 @@ from app.models.schema import (
 from app.services import bgm as bgm_service
 from app.services import cache_manager, llm, video, voice, webui_task
 from app.services import elevenlabs_music as elevenlabs_music_service
+from app.services import logo as logo_service
 from app.services import sonilo as sonilo_service
 from app.services import state as sm
 from app.services import task as tm
 from app.services import version_checker
+from app.services.project_manager import ProjectManager
 from app.utils.logging_utils import configure_terminal_logger
 from app.utils import utils
 
@@ -94,7 +96,7 @@ VOICE_MODE_NONE = "none"
 DEFAULT_VIDEO_CODEC_OPTION = "__default__"
 DEFAULT_SUBTITLE_SETTINGS = {
     "subtitle_enabled": True,
-    "font_name": "MicrosoftYaHeiBold.ttc",
+    "font_name": "tahoma.ttf",
     "subtitle_position": "bottom",
     "custom_position": 70.0,
     "text_fore_color": "#FFFFFF",
@@ -1013,6 +1015,9 @@ def _apply_pending_task_restore():
         utils.normalize_clip_speed(params.get("video_clip_speed", 1.0)),
     )
     _set_stable_widget_value("video_count_select", params.get("video_count", 1))
+    _set_stable_widget_value(
+        "target_video_length_slider", params.get("target_video_length") or 0
+    )
     st.session_state["match_materials_to_script"] = bool(
         params.get("match_materials_to_script", False)
     )
@@ -1245,17 +1250,8 @@ def _render_top_bar():
 
 
 support_locales = [
-    "zh-CN",
-    "zh-HK",
-    "zh-TW",
-    "de-DE",
+    "ar-SA",
     "en-US",
-    "es-ES",
-    "fr-FR",
-    "ru-RU",
-    "vi-VN",
-    "th-TH",
-    "tr-TR",
 ]
 
 
@@ -1415,10 +1411,29 @@ def _render_generation_task_snapshot(task_id, task):
         _render_generation_logs(task_id)
         return
 
+    if st.session_state.get(f"pending_edit_task_{task_id}"):
+        # A post-generation Edit operation reuses THIS task_id's state record (see
+        # regenerate_clip/reorder_clip/etc. in task.py) and transitions it through PROCESSING
+        # again — must be checked before the generic PROCESSING branch below, or an edit in
+        # flight would show the plain "Generating Video" screen instead of the edit-specific
+        # progress UI, and _render_edit_progress's own terminal-state handling (which clears
+        # this flag) would never run.
+        _render_edit_progress(task_id)
+        return
+
     state = _normalize_task_state(task.get("state"))
     progress = max(0, min(100, int(task.get("progress", 0) or 0)))
     if state == const.TASK_STATE_PROCESSING:
-        st.info(tr("Generating Video"))
+        # Persistent (not just a transient toast) queued indicator — a queued task otherwise
+        # shows this exact same screen at 0% with no visible difference from one that started
+        # immediately, which looks identical to a stuck/ignored submission. Cleared the moment
+        # progress moves past 0, i.e. the task actually started.
+        tasks_ahead = st.session_state.get("current_generation_task_queued_ahead")
+        if tasks_ahead and progress == 0:
+            st.info(tr("Video Queued").format(tasks_ahead=tasks_ahead))
+        else:
+            st.session_state.pop("current_generation_task_queued_ahead", None)
+            st.info(tr("Generating Video"))
         st.progress(
             progress,
             text=f"{tr('Task Progress')}: {progress}%",
@@ -1496,6 +1511,7 @@ def _render_generation_task_snapshot(task_id, task):
             f"video_files={video_files}, error={exc}"
         )
 
+    _render_edit_panel(task_id)
     _render_generation_logs(task_id)
     if st.session_state.get("opened_generation_task_id") != task_id:
         # 原同步流程会在生成完成后自动打开任务目录。Fragment 可能重复运行，
@@ -1503,6 +1519,282 @@ def _render_generation_task_snapshot(task_id, task):
         st.session_state["opened_generation_task_id"] = task_id
         open_task_folder(task_id)
         logger.info(f"{tr('Video Generation Completed')}: task_id={task_id}")
+
+
+def _submit_edit_and_track(task_id, func, *args, **kwargs):
+    """Submit a post-generation Edit operation and track it for THIS browser session, mirroring
+    the main generation flow's submit -> queued/running indicator -> poll -> rerun pattern
+    (webui_task.queue_status() + submit_generation, see _render_generation_controls). Applied
+    here to webui_task.submit_edit + the Edit feature's background functions in task.py
+    (regenerate_clip/regenerate_subtitle_line/reorder_clip/undo_last_edit/restore_to_revision/
+    apply_edit_plan).
+
+    A session-state flag (not just ProjectManager.is_locked()) is what drives the progress
+    display — right after submission the edit function may still be queued behind another
+    background task and hasn't acquired the cross-process lock yet, so is_locked() alone would
+    show nothing happening for that window."""
+    starts_immediately, tasks_ahead = webui_task.queue_status()
+    try:
+        webui_task.submit_edit(task_id, func, *args, **kwargs)
+    except Exception:
+        st.error(tr("Edit Failed"))
+        st.stop()
+    st.session_state[f"pending_edit_task_{task_id}"] = True
+    if not starts_immediately:
+        st.session_state[f"pending_edit_queued_ahead_{task_id}"] = tasks_ahead
+    st.rerun(scope="app")
+
+
+@st.fragment(run_every=webui_task.TASK_LOG_REFRESH_INTERVAL_SECONDS)
+def _render_edit_progress(task_id):
+    """Polls a submitted Edit operation until it reaches a terminal state, then reruns the whole
+    page so the refreshed video/clip list/history render — same skeleton as
+    _render_running_generation_task, applied to edits instead of full generations."""
+    task = sm.state.get_task(task_id)
+    state = _normalize_task_state((task or {}).get("state"))
+    if state in {const.TASK_STATE_COMPLETE, const.TASK_STATE_FAILED}:
+        st.session_state.pop(f"pending_edit_task_{task_id}", None)
+        st.session_state.pop(f"pending_edit_queued_ahead_{task_id}", None)
+        st.rerun(scope="app")
+        return
+
+    tasks_ahead = st.session_state.get(f"pending_edit_queued_ahead_{task_id}")
+    progress = max(0, min(100, int((task or {}).get("progress", 0) or 0)))
+    if tasks_ahead and progress == 0:
+        st.info(tr("Video Queued").format(tasks_ahead=tasks_ahead))
+    else:
+        st.session_state.pop(f"pending_edit_queued_ahead_{task_id}", None)
+        st.info(tr("Applying Edit"))
+    st.progress(progress)
+
+
+def _render_edit_free_text_section(task_id, clips, cues):
+    st.markdown(f"**{tr('Describe Your Edit')}**")
+    prompt_key = f"edit_free_text_prompt_{task_id}"
+    prompt_value = st.text_area(
+        tr("Describe Your Edit"),
+        key=prompt_key,
+        label_visibility="collapsed",
+        placeholder=tr("Describe Your Edit Placeholder"),
+        height=80,
+    )
+
+    preview_key = f"edit_preview_plan_{task_id}"
+    if st.button(
+        tr("Preview Changes"),
+        key=f"edit_preview_button_{task_id}",
+        disabled=not prompt_value.strip(),
+    ):
+        with st.spinner(tr("Interpreting Edit Request")):
+            actions = llm.interpret_edit_request(prompt_value, clips, cues)
+            validated = llm.validate_edit_plan(clips, cues, actions)
+        if not validated:
+            st.session_state.pop(preview_key, None)
+            st.warning(tr("Edit Request Not Understood"))
+        else:
+            st.session_state[preview_key] = validated
+
+    plan = st.session_state.get(preview_key)
+    if plan:
+        clip_by_id = {c["id"]: c for c in clips}
+        st.caption(tr("Planned Changes"))
+        for action in plan:
+            if action.get("action") == "replace_clip":
+                clip = clip_by_id.get(action.get("clip_id"), {})
+                st.write(
+                    "- "
+                    + tr("Replace Clip Change").format(
+                        from_term=clip.get("search_term") or "?",
+                        to_term=action.get("new_search_term") or "?",
+                    )
+                )
+            elif action.get("action") == "edit_subtitle":
+                st.write(
+                    "- "
+                    + tr("Edit Subtitle Change").format(
+                        cue_index=action.get("cue_index", 0) + 1,
+                        new_text=action.get("new_text") or "",
+                    )
+                )
+
+        apply_col, cancel_col, _spacer_col = st.columns([1, 1, 2])
+        with apply_col:
+            if st.button(
+                tr("Apply"), key=f"edit_apply_plan_button_{task_id}", type="primary"
+            ):
+                st.session_state.pop(preview_key, None)
+                _submit_edit_and_track(task_id, tm.apply_edit_plan, plan)
+        with cancel_col:
+            if st.button(tr("Cancel"), key=f"edit_cancel_plan_button_{task_id}"):
+                st.session_state.pop(preview_key, None)
+                st.rerun()
+
+
+def _render_edit_clip_picker_section(task_id, clips):
+    st.markdown(f"**{tr('Clips')}**")
+    task_dir = utils.task_dir(task_id)
+    for i, clip in enumerate(clips):
+        clip_id = clip.get("id")
+        cols = st.columns([1, 2, 2, 1, 1])
+        with cols[0]:
+            thumbnail_rel = clip.get("thumbnail")
+            thumb_path = os.path.join(task_dir, thumbnail_rel) if thumbnail_rel else ""
+            if thumb_path and os.path.isfile(thumb_path):
+                st.image(thumb_path, use_container_width=True)
+        with cols[1]:
+            st.caption(
+                f"{clip.get('timeline_start', 0):.1f}s - {clip.get('timeline_end', 0):.1f}s"
+            )
+            st.write(clip.get("search_term") or tr("Unknown Search Term"))
+        with cols[2]:
+            new_term = st.text_input(
+                tr("New Search Term"),
+                key=f"edit_clip_replace_term_{task_id}_{clip_id}",
+                label_visibility="collapsed",
+                placeholder=tr("New Search Term"),
+            )
+        with cols[3]:
+            if st.button(
+                tr("Replace"),
+                key=f"edit_replace_button_{task_id}_{clip_id}",
+                disabled=not new_term.strip(),
+                use_container_width=True,
+            ):
+                _submit_edit_and_track(
+                    task_id, tm.regenerate_clip, clip_id, new_term.strip()
+                )
+        with cols[4]:
+            move_up_col, move_down_col = st.columns(2)
+            with move_up_col:
+                if st.button(
+                    "⬆️",
+                    key=f"edit_move_up_button_{task_id}_{clip_id}",
+                    disabled=(i == 0),
+                    use_container_width=True,
+                    help=tr("Move Up Help"),
+                ):
+                    _submit_edit_and_track(task_id, tm.reorder_clip, clip_id, "up")
+            with move_down_col:
+                if st.button(
+                    "⬇️",
+                    key=f"edit_move_down_button_{task_id}_{clip_id}",
+                    disabled=(i == len(clips) - 1),
+                    use_container_width=True,
+                    help=tr("Move Down Help"),
+                ):
+                    _submit_edit_and_track(task_id, tm.reorder_clip, clip_id, "down")
+    if clips:
+        st.caption(tr("Reorder Content Warning"))
+
+
+def _render_edit_subtitle_section(task_id, cues):
+    st.markdown(f"**{tr('Subtitle')}**")
+    for cue in cues:
+        cue_index = cue.get("index")
+        cols = st.columns([4, 1])
+        with cols[0]:
+            new_text = st.text_input(
+                f"{cue.get('start', 0):.1f}s - {cue.get('end', 0):.1f}s",
+                value=cue.get("text", ""),
+                key=f"edit_subtitle_cue_text_{task_id}_{cue_index}",
+            )
+        with cols[1]:
+            st.write("")
+            if st.button(
+                tr("Save"),
+                key=f"edit_subtitle_save_button_{task_id}_{cue_index}",
+                disabled=(new_text == cue.get("text", "")),
+                use_container_width=True,
+            ):
+                _submit_edit_and_track(
+                    task_id, tm.regenerate_subtitle_line, cue_index, new_text
+                )
+
+
+def _render_edit_history_section(task_id, pm):
+    st.markdown(f"**{tr('Edit History')}**")
+    history = pm.get_history()
+    if len(history) <= 1:
+        st.caption(tr("No Edits Yet"))
+        return
+
+    if st.button(tr("Undo Last Edit"), key=f"edit_undo_last_button_{task_id}"):
+        _submit_edit_and_track(task_id, tm.undo_last_edit)
+
+    for entry in reversed(history):
+        revision = entry.get("revision", 0)
+        operation = entry.get("operation")
+        detail = entry.get("detail") or {}
+        cols = st.columns([5, 1])
+        with cols[0]:
+            st.write(f"`v{revision}` {_describe_edit_history_entry(operation, detail)}")
+        with cols[1]:
+            if operation != "generated" and st.button(
+                tr("Restore"),
+                key=f"edit_restore_button_{task_id}_{revision}",
+                use_container_width=True,
+            ):
+                _submit_edit_and_track(task_id, tm.restore_to_revision, revision)
+
+
+def _describe_edit_history_entry(operation, detail):
+    if operation == "generated":
+        return tr("History Generated")
+    if operation == "replace_clip":
+        return tr("History Replace Clip").format(
+            from_term=detail.get("from_term") or "?", to_term=detail.get("to_term") or "?"
+        )
+    if operation == "edit_subtitle":
+        return tr("History Edit Subtitle").format(
+            cue_index=int(detail.get("cue_index", 0)) + 1
+        )
+    if operation == "reorder_clip":
+        return tr("History Reorder Clip").format(
+            search_term=detail.get("search_term") or "?"
+        )
+    if operation == "batch_edit":
+        replaced = len(detail.get("replaced_clips") or [])
+        edited = len(detail.get("edited_subtitles") or [])
+        return tr("History Batch Edit").format(replaced=replaced, edited=edited)
+    return str(operation)
+
+
+def _render_edit_panel(task_id):
+    """Post-generation Edit panel (plan Part 2§H): free-text batch edit, manual clip picker,
+    manual subtitle editor, and revision history/undo/restore — all gated behind
+    ProjectManager's cross-process lock so two browser sessions (or the WebUI process and a
+    script) can never edit the same task concurrently."""
+    pm = ProjectManager(task_id)
+    if not pm.exists():
+        return  # generated before this feature existed, or _initialize_edit_project failed
+
+    with st.expander(tr("Edit This Video")):
+        # Note: an edit submitted from THIS session is caught earlier, at the top of
+        # _render_generation_task_snapshot (before this function is even called) — reaching
+        # here means either no edit is in flight, or one is running that wasn't submitted by
+        # this browser session (caught by is_locked() below instead).
+        if pm.is_locked():
+            st.info(tr("Edit In Progress"))
+            return
+
+        try:
+            project = pm.load()
+        except FileNotFoundError:
+            return
+
+        clips = project.get("clips", [])
+        subtitle_rel = project.get("subtitle")
+        subtitle_path = os.path.join(pm.task_dir, subtitle_rel) if subtitle_rel else ""
+        cues = voice.read_subtitle_cues(subtitle_path) if subtitle_path else []
+
+        _render_edit_free_text_section(task_id, clips, cues)
+        st.divider()
+        _render_edit_clip_picker_section(task_id, clips)
+        if cues:
+            st.divider()
+            _render_edit_subtitle_section(task_id, cues)
+        st.divider()
+        _render_edit_history_section(task_id, pm)
 
 
 @st.fragment(run_every=webui_task.TASK_LOG_REFRESH_INTERVAL_SECONDS)
@@ -2363,7 +2655,7 @@ def _render_script_settings(panel, params):
 
 
 def _render_video_settings(panel, params):
-    """渲染视频设置并返回本次选择的本地素材。"""
+    """渲染视频设置，返回本次选择的本地素材和待保存的 Logo 上传文件。"""
     uploaded_files = []
     with panel:
         with st.container(border=True):
@@ -2377,6 +2669,7 @@ def _render_video_settings(panel, params):
                 (tr("Pixabay"), "pixabay"),
                 (tr("Coverr"), "coverr"),
                 (tr("Local file"), "local"),
+                (tr("Combine Pexels & Local"), "pexels_and_local"),
             ]
 
             saved_video_source_name = config.app.get("video_source", "pexels")
@@ -2392,7 +2685,9 @@ def _render_video_settings(panel, params):
             )
             _set_runtime_config("app", "video_source", params.video_source)
 
-            if params.video_source == "local":
+            if params.video_source in ("local", "pexels_and_local"):
+                if params.video_source == "pexels_and_local":
+                    st.caption(tr("Combine Pexels & Local Help"))
                 # Streamlit 的文件类型校验对扩展名大小写敏感，这里同时放行大小写两种形式。
                 local_file_types = sorted(
                     extension.removeprefix(".")
@@ -2508,6 +2803,25 @@ def _render_video_settings(panel, params):
                 key="video_count_select",
             )
 
+            target_length_key = localized_widget_key("target_video_length_slider")
+            # 0 表示不限制（沿用脚本/音频原本的时长）；控件创建前统一归一化，
+            # 避免旧任务或 API 参数带入超出 slider 范围的值。
+            st.session_state[target_length_key] = max(
+                0, min(120, int(st.session_state.get(target_length_key, 0) or 0))
+            )
+            target_video_length_value = st.slider(
+                tr("Target Video Length"),
+                min_value=0,
+                max_value=120,
+                step=1,
+                format="%d s",
+                key=target_length_key,
+                help=tr("Target Video Length Help"),
+            )
+            params.target_video_length = (
+                target_video_length_value if target_video_length_value > 0 else None
+            )
+
             video_codec_options = [
                 (tr("Default Video Encoder"), DEFAULT_VIDEO_CODEC_OPTION),
                 ("libx264 (CPU)", "libx264"),
@@ -2540,7 +2854,124 @@ def _render_video_settings(panel, params):
                 _delete_runtime_config("app", "video_codec")
             else:
                 _set_runtime_config("app", "video_codec", selected_video_codec)
-    return uploaded_files
+
+        with st.container(border=True):
+            uploaded_logo_file = _render_logo_settings(params)
+    return uploaded_files, uploaded_logo_file
+
+
+def _render_logo_settings(params):
+    """渲染 Logo 水印叠加设置，并返回本次待保存的上传文件。所有字段都是用户可调整的可见
+    控件——logo_enabled 未勾选时其余控件禁用且不会参与最终合成，即使此前保存过 Logo 也不
+    会被使用（见 video.py generate_video() 的 `params.logo_enabled and params.logo_file` 门控）。"""
+    uploaded_logo_file = None
+    st.write(tr("Logo Overlay"))
+    params.logo_enabled = st.checkbox(
+        tr("Enable Logo Overlay"),
+        key=localized_widget_key("logo_enabled_checkbox"),
+        help=tr("Enable Logo Overlay Help"),
+    )
+
+    logo_file_types = sorted(
+        extension.removeprefix(".") for extension in logo_service.SUPPORTED_LOGO_EXTENSIONS
+    )
+    uploaded_logo_file = st.file_uploader(
+        tr("Upload Logo"),
+        type=logo_file_types + [file_type.upper() for file_type in logo_file_types],
+        accept_multiple_files=False,
+        key="logo_uploader",
+        help=tr("Upload Logo Help"),
+        disabled=not params.logo_enabled,
+        # Streamlit 默认展示全局 200MB 上限提示，这里与服务层 10MB 限制保持一致，
+        # 避免界面允许选择、提交时才被服务端拒绝。
+        max_upload_size=logo_service.MAX_LOGO_UPLOAD_BYTES // (1024 * 1024),
+    )
+
+    if params.logo_enabled and uploaded_logo_file is not None:
+        try:
+            safe_name = logo_service.sanitize_upload_filename(uploaded_logo_file.name)
+            # 图片校验用 Pillow 本地解码，开销很小，不需要像 BGM 音频校验那样
+            # 缓存哈希结果，每次 rerun 直接重新校验即可。
+            logo_service.validate_logo_upload(uploaded_logo_file.name, uploaded_logo_file)
+        except logo_service.LogoUploadError as exc:
+            params.logo_file = ""
+            logger.warning(f"WebUI logo validation rejected: error={str(exc)}")
+            st.error(tr("Invalid Logo Image"))
+        except logo_service.LogoServiceError as exc:
+            params.logo_file = ""
+            logger.error(f"WebUI logo validation failed: error={str(exc)}")
+            st.error(tr("Logo Validation Failed"))
+        else:
+            st.image(uploaded_logo_file, caption=tr("Logo Preview"), width=160)
+            st.info(f"{tr('Logo Ready')}: {safe_name}")
+            # 占位符：真正持久化路径在提交生成任务时才写入 params.logo_file
+            # （见 _render_generation_controls），预览阶段不写入 storage。
+            params.logo_file = safe_name
+    elif not params.logo_enabled:
+        params.logo_file = ""
+
+    position_options = [
+        (tr("Top Left"), "top_left"),
+        (tr("Top Right"), "top_right"),
+        (tr("Bottom Left"), "bottom_left"),
+        (tr("Bottom Right"), "bottom_right"),
+    ]
+    params.logo_position = stable_selectbox(
+        tr("Logo Position"),
+        options=[value for _, value in position_options],
+        default_value="top_right",
+        key="logo_position_select",
+        format_func=lambda value: dict(
+            (v, label) for label, v in position_options
+        )[value],
+        disabled=not params.logo_enabled,
+    )
+
+    scale_key = localized_widget_key("logo_scale_slider")
+    st.session_state[scale_key] = max(5, min(40, int(st.session_state.get(scale_key, 15) or 15)))
+    logo_scale_percent = st.slider(
+        tr("Logo Scale"),
+        min_value=5,
+        max_value=40,
+        step=1,
+        format="%d%%",
+        key=scale_key,
+        help=tr("Logo Scale Help"),
+        disabled=not params.logo_enabled,
+    )
+    params.logo_scale = logo_scale_percent / 100.0
+
+    opacity_key = localized_widget_key("logo_opacity_slider")
+    st.session_state[opacity_key] = max(
+        10, min(100, int(st.session_state.get(opacity_key, 100) or 100))
+    )
+    logo_opacity_percent = st.slider(
+        tr("Logo Opacity"),
+        min_value=10,
+        max_value=100,
+        step=5,
+        format="%d%%",
+        key=opacity_key,
+        help=tr("Logo Opacity Help"),
+        disabled=not params.logo_enabled,
+    )
+    params.logo_opacity = logo_opacity_percent / 100.0
+
+    margin_key = localized_widget_key("logo_margin_slider")
+    st.session_state[margin_key] = max(0, min(10, int(st.session_state.get(margin_key, 3) or 3)))
+    logo_margin_percent = st.slider(
+        tr("Logo Margin"),
+        min_value=0,
+        max_value=10,
+        step=1,
+        format="%d%%",
+        key=margin_key,
+        help=tr("Logo Margin Help"),
+        disabled=not params.logo_enabled,
+    )
+    params.logo_margin = float(logo_margin_percent)
+
+    return uploaded_logo_file if params.logo_enabled else None
 
 
 def _estimate_voiceover_duration_range(
@@ -3825,7 +4256,12 @@ def _render_subtitle_settings(panel, params):
 
 
 def _render_generation_controls(
-    params, uploaded_files, uploaded_audio_file, uploaded_bgm_file, voice_mode
+    params,
+    uploaded_files,
+    uploaded_audio_file,
+    uploaded_bgm_file,
+    uploaded_logo_file,
+    voice_mode,
 ):
     """
     校验生成依赖、提交任务，并渲染日志与成片结果。
@@ -3878,12 +4314,14 @@ def _render_generation_controls(
             st.error(tr("Video Script and Subject Cannot Both Be Empty"))
             st.stop()
 
-        if params.video_source not in ["pexels", "pixabay", "coverr", "local"]:
+        if params.video_source not in [
+            "pexels", "pixabay", "coverr", "local", "pexels_and_local",
+        ]:
             _remove_active_generation_task(task_id)
             st.error(tr("Please Select a Valid Video Source"))
             st.stop()
 
-        if params.video_source == "pexels" and not config.app.get(
+        if params.video_source in ("pexels", "pexels_and_local") and not config.app.get(
             "pexels_api_keys", ""
         ):
             _remove_active_generation_task(task_id)
@@ -3925,6 +4363,8 @@ def _render_generation_controls(
         if params.video_source == "local" and not has_local_materials:
             # 本地素材为空时继续执行会先产生 TTS/字幕，最后才在素材预处理阶段失败。
             # 在任务启动前拦截，可以避免无意义的 API 调用和中间文件。
+            # "pexels_and_local" 故意不做同样拦截——本地素材在组合来源下是可选项，
+            # 未上传时直接退化为纯 Pexels，而不是像 "local" 一样强制要求上传。
             _remove_active_generation_task(task_id)
             st.error(tr("Please Upload Local Materials First"))
             st.stop()
@@ -3967,6 +4407,28 @@ def _render_generation_controls(
             # 0 音量时视频服务不会使用任何 BGM，因此不再把已经预览的上传文件
             # 持久化到 storage。用户之后调高音量时可直接再次点击生成完成保存。
             params.bgm_file = ""
+
+        if uploaded_logo_file and params.logo_enabled:
+            try:
+                saved_logo_path = logo_service.save_logo_upload(
+                    uploaded_logo_file.name, uploaded_logo_file
+                )
+            except logo_service.LogoUploadError as exc:
+                _remove_active_generation_task(task_id)
+                logger.warning(f"WebUI logo upload rejected: {str(exc)}")
+                st.error(tr("Invalid Logo Image"))
+                st.stop()
+            except logo_service.LogoServiceError as exc:
+                _remove_active_generation_task(task_id)
+                logger.error(f"WebUI logo upload failed: {str(exc)}")
+                st.error(tr("Logo Validation Failed"))
+                st.stop()
+            # 保存成功后写入实际存储路径；generate_video() 会通过
+            # logo_service.resolve_logo_file() 重新校验该路径落在允许目录内。
+            params.logo_file = saved_logo_path
+        elif not params.logo_enabled:
+            # 关闭开关时不应保留上一次预览阶段写入的占位文件名。
+            params.logo_file = ""
 
         if uploaded_audio_file:
             task_dir = utils.task_dir(task_id)
@@ -4018,7 +4480,8 @@ def _render_generation_controls(
             # 将已上传并保存到本地的视频素材写入会话，供后续只改文案时直接复用。
             st.session_state["local_video_materials"] = persisted_local_materials
         elif (
-            params.video_source == "local" and st.session_state["local_video_materials"]
+            params.video_source in ("local", "pexels_and_local")
+            and st.session_state["local_video_materials"]
         ):
             # 当用户没有重新上传文件时，复用最近一次已经保存到磁盘的本地素材列表。
             params.video_materials = []
@@ -4050,8 +4513,15 @@ def _render_generation_controls(
                 f"task_id={task_id}, duration={reusable_voice_preview['duration']:.2f}s"
             )
 
+        # Checked BEFORE submission — see webui_task.queue_status()'s docstring for why a
+        # queued task otherwise looks identical to one that started immediately.
+        starts_immediately, tasks_ahead = webui_task.queue_status()
+
         try:
-            st.toast(tr("Generating Video"))
+            if starts_immediately:
+                st.toast(tr("Generating Video"))
+            else:
+                st.toast(tr("Video Queued").format(tasks_ahead=tasks_ahead))
             logger.info(tr("Start Generating Video"))
             logger.info(utils.to_json(params))
             webui_task.submit_generation(
@@ -4066,7 +4536,12 @@ def _render_generation_controls(
             st.stop()
 
         st.session_state["current_generation_task_id"] = task_id
-        logger.info(f"WebUI generation task submitted: task_id={task_id}")
+        if not starts_immediately:
+            st.session_state["current_generation_task_queued_ahead"] = tasks_ahead
+        logger.info(
+            f"WebUI generation task submitted: task_id={task_id}, "
+            f"starts_immediately={starts_immediately}, tasks_ahead={tasks_ahead}"
+        )
 
     _render_current_generation_task()
     return start_button
@@ -4100,7 +4575,7 @@ def _render_application():
     )
     _render_script_settings(left_panel, params)
 
-    uploaded_files = _render_video_settings(middle_panel, params)
+    uploaded_files, uploaded_logo_file = _render_video_settings(middle_panel, params)
     uploaded_audio_file, uploaded_bgm_file, voice_mode = _render_audio_settings(
         audio_panel, params
     )
@@ -4112,6 +4587,7 @@ def _render_application():
         uploaded_files,
         uploaded_audio_file,
         uploaded_bgm_file,
+        uploaded_logo_file,
         voice_mode,
     )
 

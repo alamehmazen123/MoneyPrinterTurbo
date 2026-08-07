@@ -149,7 +149,10 @@ class TestWebuiI18n(unittest.TestCase):
                         _markdown_urls(en_translations[key]),
                     )
 
-    def test_script_language_options_include_russian(self):
+    def test_script_language_options_are_arabic_and_english_only(self):
+        # This fork is scoped to Arabic/English content only (see project decision to
+        # trim MoneyPrinterTurbo to the languages this account actually posts in) — the
+        # upstream test asserted "ru-RU" stays present; that assumption no longer holds here.
         tree = ast.parse(WEBUI_MAIN.read_text(encoding="utf-8"))
         support_locales = None
 
@@ -164,4 +167,4 @@ class TestWebuiI18n(unittest.TestCase):
                 break
 
         self.assertIsNotNone(support_locales)
-        self.assertIn("ru-RU", support_locales)
+        self.assertEqual(set(support_locales), {"ar-SA", "en-US"})

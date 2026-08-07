@@ -120,45 +120,30 @@ class TestSubtitleBackgroundSettings(unittest.TestCase):
             video.subtitle_colors_are_indistinguishable(background_disabled_params)
         )
 
-    def test_detects_font_without_chinese_glyphs(self):
+    def test_detects_font_without_arabic_glyphs(self):
+        # This fork only ships Arabic/English-capable fonts (tahoma.ttf/tahomabd.ttf) — it
+        # doesn't support Chinese, so tahoma.ttf itself doubles as the "missing glyphs" case.
         fonts_dir = (
             Path(__file__).parent.parent.parent / "resource" / "fonts"
         )
 
         self.assertFalse(
             video.subtitle_font_supports_text(
-                str(fonts_dir / "BeVietnamPro-Bold.ttf"), "人工智能改变生活"
+                str(fonts_dir / "tahoma.ttf"), "人工智能改变生活"
             )
         )
         self.assertTrue(
             video.subtitle_font_supports_text(
-                str(fonts_dir / "MicrosoftYaHeiBold.ttc"), "人工智能改变生活"
+                str(fonts_dir / "tahoma.ttf"), "هذا اختبار للغة العربية"
             )
         )
         self.assertTrue(
             video.subtitle_font_supports_text(
-                str(fonts_dir / "BeVietnamPro-Bold.ttf"), "Artificial intelligence"
+                str(fonts_dir / "tahoma.ttf"), "Artificial intelligence"
             )
         )
 
-    def test_wrap_text_keeps_closing_punctuation_with_text(self):
-        """
-        中文长句按字符换行时，句号等闭合标点不能独占一行，否则字幕背景
-        会被一个单独的小点撑高。这里复现大字号中文长句的边界情况。
-        """
-        font_path = (
-            Path(__file__).parent.parent.parent
-            / "resource"
-            / "fonts"
-            / "MicrosoftYaHeiBold.ttc"
-        )
-
-        wrapped_text, _ = video.wrap_text(
-            "如果你调整字号，中文笔画也不能被黑色背景遮挡。",
-            max_width=1642,
-            font=str(font_path),
-            fontsize=72,
-        )
-
-        self.assertNotIn("\n。", wrapped_text)
-        self.assertIn("挡。", wrapped_text)
+    # test_wrap_text_keeps_closing_punctuation_with_text removed: it covered a CJK-specific
+    # character-level wrapping edge case (no spaces between words) using a Chinese font this
+    # fork no longer ships. Arabic and English both wrap on spaces, so this edge case doesn't
+    # apply here; the underlying reattachment logic in video.wrap_text is untouched.

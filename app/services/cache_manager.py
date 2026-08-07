@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Iterator
@@ -213,3 +214,37 @@ def clean_video_cache(max_age_days: int | None = None) -> VideoCacheCleanupResul
         deleted_size=deleted_size,
         failed_count=failed_count,
     )
+
+
+# 之前只有 WebUI 手动清理按钮会调用 clean_video_cache()，长期无人干预运行时
+# storage/cache_videos/ 会无限增长（已实测占用超过 1GB）。这里采用与
+# material_cache.py 的 cleanup_expired_material_search_cache() 相同的节流写法：
+# 素材下载入口每次调用都尝试触发，但每小时最多真正扫描一次目录，避免正常下载
+# 路径退化为线性目录遍历。
+_AUTO_CLEANUP_INTERVAL_SECONDS = 60 * 60
+_AUTO_CLEANUP_MAX_AGE_DAYS = 30
+_auto_cleanup_state_lock = threading.Lock()
+_last_auto_cleanup_monotonic: float | None = None
+
+
+def maybe_auto_clean_video_cache(
+    *, max_age_days: int = _AUTO_CLEANUP_MAX_AGE_DAYS
+) -> VideoCacheCleanupResult | None:
+    """节流触发的自动视频缓存清理，供素材下载路径调用。
+
+    只清理超过 max_age_days 的文件（默认 30 天），比手动清理的默认档位更保守，
+    避免删除刚下载、可能仍被并发任务引用的素材。命中节流窗口时返回 None，
+    不做任何扫描。"""
+    global _last_auto_cleanup_monotonic
+
+    monotonic_now = time.monotonic()
+    with _auto_cleanup_state_lock:
+        if (
+            _last_auto_cleanup_monotonic is not None
+            and monotonic_now - _last_auto_cleanup_monotonic
+            < _AUTO_CLEANUP_INTERVAL_SECONDS
+        ):
+            return None
+        _last_auto_cleanup_monotonic = monotonic_now
+
+    return clean_video_cache(max_age_days=max_age_days)

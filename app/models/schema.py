@@ -86,6 +86,11 @@ class VideoParams(BaseModel):
     video_clip_speed: Optional[float] = 1.0
     match_materials_to_script: bool = False
     video_count: int = Field(default=1, ge=1)
+    # Prime controller of total video length, in seconds. None/0 = no cap (script/audio length
+    # decides, as before). When set, this is authoritative: script generation is steered toward
+    # it, and audio/subtitle/video are hard-trimmed to never exceed it — see
+    # app/services/task.py's generate_audio() cap and app/services/voice.py's trim helpers.
+    target_video_length: Optional[int] = Field(default=None, ge=1)
 
     video_source: Optional[str] = "pexels"
     video_materials: Optional[List[MaterialInfo]] = (
@@ -106,10 +111,20 @@ class VideoParams(BaseModel):
     video_music_prompt: str = Field(default="", max_length=2000)
     sonilo_bgm_prompt: str = Field(default="", max_length=2000)
 
+    # Logo/watermark overlay — composited onto the final export only (see
+    # video.py's generate_video()), never onto individual clips. logo_enabled is the single
+    # gate: when False, every other logo_* field is ignored at render time regardless of value.
+    logo_enabled: Optional[bool] = False
+    logo_file: Optional[str] = ""  # path to the saved logo image
+    logo_position: Optional[str] = "top_right"  # top_left | top_right | bottom_left | bottom_right
+    logo_scale: Optional[float] = 0.15  # logo width as a fraction of video width
+    logo_opacity: Optional[float] = 1.0
+    logo_margin: Optional[float] = 3.0  # % of video width, margin from the chosen corner
+
     subtitle_enabled: Optional[bool] = True
     subtitle_position: Optional[str] = config.ui.get("subtitle_position", "bottom")  # top, bottom, center, custom
     custom_position: float = config.ui.get("custom_position", 70.0)
-    font_name: Optional[str] = "STHeitiMedium.ttc"
+    font_name: Optional[str] = "tahoma.ttf"
     text_fore_color: Optional[str] = "#FFFFFF"
     text_background_color: Union[bool, str] = False
     rounded_subtitle_background: bool = False
@@ -126,14 +141,14 @@ class VideoParams(BaseModel):
 class SubtitleRequest(BaseModel):
     video_script: str
     video_language: Optional[str] = ""
-    voice_name: Optional[str] = "zh-CN-XiaoxiaoNeural-Female"
+    voice_name: Optional[str] = "ar-LB-LaylaNeural-Female"
     voice_volume: Optional[float] = 1.0
     voice_rate: Optional[float] = 1.2
     bgm_type: Optional[str] = "random"
     bgm_file: Optional[str] = ""
     bgm_volume: Optional[float] = 0.2
     subtitle_position: Optional[str] = config.ui.get("subtitle_position", "bottom")
-    font_name: Optional[str] = "STHeitiMedium.ttc"
+    font_name: Optional[str] = "tahoma.ttf"
     text_fore_color: Optional[str] = "#FFFFFF"
     text_background_color: Union[bool, str] = False
     rounded_subtitle_background: bool = False
@@ -147,7 +162,7 @@ class SubtitleRequest(BaseModel):
 class AudioRequest(BaseModel):
     video_script: str
     video_language: Optional[str] = ""
-    voice_name: Optional[str] = "zh-CN-XiaoxiaoNeural-Female"
+    voice_name: Optional[str] = "ar-LB-LaylaNeural-Female"
     voice_volume: Optional[float] = 1.0
     voice_rate: Optional[float] = 1.2
     bgm_type: Optional[str] = "random"

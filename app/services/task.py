@@ -1,7 +1,9 @@
 import math
 import os
 import re
+import shutil
 import socket
+import tempfile
 import threading
 import time
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
@@ -13,7 +15,7 @@ from loguru import logger
 
 from app.config import config
 from app.models import const
-from app.models.schema import VideoConcatMode, VideoParams
+from app.models.schema import VideoAspect, VideoConcatMode, VideoParams
 from app.services import bgm as bgm_service
 from app.services import (
     elevenlabs_music,
@@ -26,6 +28,7 @@ from app.services import (
     video,
     voice,
 )
+from app.services.project_manager import ProjectManager
 from app.services import upload_post
 from app.services import state as sm
 from app.utils import file_security, utils
@@ -226,6 +229,22 @@ def _is_cross_post_owner_alive(owner: str | None) -> bool:
     return True
 
 
+def _existing_video_subject(task_id: str) -> str | None:
+    """Reads video_subject off whatever task record already exists in sm.state, if any.
+    MemoryState.update_task() replaces the whole task dict rather than merging (RedisState's
+    per-field HSET does merge, but MemoryState doesn't) — so the post-generation Edit feature's
+    task.py functions (regenerate_clip/regenerate_subtitle_line/reorder_clip/undo_last_edit),
+    which reuse the original generation's task_id and transition it through PROCESSING/COMPLETE
+    again, must capture this before their first update_task() call and thread it through
+    explicitly, or the WebUI's download-filename lookup (task.get("video_subject")) goes blank
+    after a successful edit."""
+    try:
+        existing_task = sm.state.get_task(task_id)
+    except Exception:
+        return None
+    return (existing_task or {}).get("video_subject")
+
+
 def _mark_task_failed(task_id: str, stage: str, error: str) -> dict:
     """记录结构化失败信息，并保留任务失败前已经到达的进度。"""
     existing_task = None
@@ -275,6 +294,7 @@ def generate_script(task_id, params):
             paragraph_number=params.paragraph_number,
             video_script_prompt=params.video_script_prompt,
             custom_system_prompt=params.custom_system_prompt,
+            target_seconds=params.target_video_length,
         )
     else:
         logger.debug(f"video script: \n{video_script}")
@@ -505,6 +525,43 @@ def generate_audio(task_id, params, video_script, voice_preview=None):
             return None, None, None
         return custom_audio_file, audio_duration, None
 
+
+def _apply_video_length_cap(task_id, audio_file, audio_duration, params):
+    """Non-destructive hard cap for params.target_video_length (see schema.py's docstring). The
+    audio generate_audio() just produced — from TTS, a custom upload, or a reused voice preview,
+    it doesn't matter which — is copied into audio/original.mp3 and never touched again, so a
+    later widened target never loses source material. audio/working.mp3 is what every downstream
+    step (subtitle, material duration, combine_videos, generate_video) actually reads: a trimmed
+    copy if the audio ran over the cap, otherwise just a copy of the original. Returns
+    (audio_file, audio_duration, capped: bool) — capped tells the caller whether to also trim the
+    subtitle file after generate_subtitle() runs.
+    """
+    target_seconds = getattr(params, "target_video_length", None)
+    audio_dir = path.join(utils.task_dir(task_id), "audio")
+    os.makedirs(audio_dir, exist_ok=True)
+    original_path = path.join(audio_dir, "original.mp3")
+    working_path = path.join(audio_dir, "working.mp3")
+
+    try:
+        shutil.copy2(audio_file, original_path)
+    except Exception as e:
+        logger.warning(f"failed to preserve original audio for task {task_id}: {e}")
+        return audio_file, audio_duration, False
+
+    if target_seconds and audio_duration > target_seconds:
+        if voice.trim_audio_file(original_path, working_path, target_seconds):
+            logger.info(
+                f"trimmed audio to target video length: {audio_duration}s -> {target_seconds}s"
+            )
+            return working_path, target_seconds, True
+        logger.warning(
+            f"failed to trim audio to target video length for task {task_id}; "
+            "falling back to untrimmed audio"
+        )
+
+    shutil.copy2(original_path, working_path)
+    return working_path, audio_duration, False
+
 def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
     '''
     Generate subtitle for the video script.
@@ -563,6 +620,22 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
     return subtitle_path
 
 
+def _probe_local_materials_duration(local_paths: list[str]) -> float:
+    """Sums real per-clip durations for a list of already-preprocessed local material paths, so
+    the "Combine Pexels & Local" source can hand Pexels a reduced download budget reflecting
+    footage the user already supplied — same probing pattern already used by
+    regenerate_clip/apply_edit_plan for replacement-clip durations."""
+    total = 0.0
+    for path in local_paths:
+        try:
+            clip = video._open_video_clip_quietly(path)
+            total += clip.duration
+            video.close_clip(clip)
+        except Exception:
+            logger.warning(f"failed to probe local material duration: {path}")
+    return total
+
+
 def get_video_materials(task_id, params, video_terms, audio_duration):
     if params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
@@ -577,6 +650,46 @@ def get_video_materials(task_id, params, video_terms, audio_duration):
             )
             return None
         return [material_info.url for material_info in materials]
+    elif params.video_source == "pexels_and_local":
+        logger.info("\n\n## preprocess local materials")
+        local_materials = video.preprocess_video(
+            materials=params.video_materials, clip_duration=params.video_clip_duration
+        )
+        local_paths = [material_info.url for material_info in local_materials]
+        local_duration = _probe_local_materials_duration(local_paths)
+
+        total_budget = audio_duration * params.video_count
+        remaining_budget = max(0.0, total_budget - local_duration)
+        downloaded_videos = []
+        if remaining_budget > 0:
+            logger.info(
+                f"\n\n## downloading remaining videos from pexels "
+                f"(local footage already covers {local_duration:.1f}s of {total_budget:.1f}s)"
+            )
+            downloaded_videos = material.download_videos(
+                task_id=task_id,
+                search_terms=video_terms,
+                source="pexels",
+                video_aspect=params.video_aspect,
+                video_concat_mode=(
+                    VideoConcatMode.sequential
+                    if params.match_materials_to_script
+                    else params.video_concat_mode
+                ),
+                audio_duration=remaining_budget,
+                max_clip_duration=params.video_clip_duration,
+                match_script_order=params.match_materials_to_script,
+            ) or []
+
+        combined = local_paths + downloaded_videos
+        if not combined:
+            _mark_task_failed(
+                task_id,
+                "materials",
+                "no usable local or Pexels materials found",
+            )
+            return None
+        return combined
     else:
         logger.info(f"\n\n## downloading videos from {params.video_source}")
         # 顺序匹配模式只在用户显式开启时生效。这里强制素材下载按关键词顺序
@@ -603,6 +716,36 @@ def get_video_materials(task_id, params, video_terms, audio_duration):
             )
             return None
         return downloaded_videos
+
+
+def _enrich_clip_records_with_material_sources(task_id, clip_records):
+    """Joins combine_videos()'s clip_records (final-timeline id/file/duration) against
+    material_sources (search_term/provider/asset_id, keyed by downloaded-file basename — see
+    material.py's _material_source_record) so the Edit feature's project.json clips carry enough
+    provenance to show "doctor using tablet" in the picker UI, not just a bare filename. Best
+    effort: a clip whose source can't be matched just keeps search_term=None rather than
+    blocking project.json creation."""
+    script_data = task_artifacts.read_script_data(task_id)
+    material_sources = script_data.get("material_sources") or []
+    by_basename = {
+        os.path.basename(str(record.get("local_file") or "")): record
+        for record in material_sources
+        if isinstance(record, dict)
+    }
+    for clip in clip_records:
+        source = by_basename.get(os.path.basename(str(clip.get("source_file_path") or "")))
+        if source:
+            clip["search_term"] = source.get("search_term")
+            clip["provider"] = source.get("provider")
+            clip["asset_id"] = source.get("asset_id")
+        else:
+            clip.setdefault("search_term", None)
+            clip.setdefault("provider", None)
+            clip.setdefault("asset_id", None)
+        # Internal-only field, not part of project.json's schema — drop it now that the join
+        # that needed it is done.
+        clip.pop("source_file_path", None)
+    return clip_records
 
 
 def generate_final_videos(
@@ -633,7 +776,7 @@ def generate_final_videos(
             utils.task_dir(task_id), f"combined-{index}.mp4"
         )
         logger.info(f"\n\n## combining video: {index} => {combined_video_path}")
-        video.combine_videos(
+        _, clip_records = video.combine_videos(
             combined_video_path=combined_video_path,
             video_paths=downloaded_videos,
             audio_file=audio_file,
@@ -709,7 +852,705 @@ def generate_final_videos(
         final_video_paths.append(final_video_path)
         combined_video_paths.append(combined_video_path)
 
+        if index == 1:
+            # The Edit feature (ProjectManager) models one editable video per task. When
+            # video_count > 1, only the first generated video gets a project.json — the
+            # others are still produced normally, just without post-generation editing; a
+            # multi-variant batch doesn't map cleanly onto a single edit timeline anyway.
+            _initialize_edit_project(
+                task_id, audio_file, audio_duration, subtitle_path,
+                clip_records, final_video_path, combined_video_path,
+            )
+
     return final_video_paths, combined_video_paths, warnings
+
+
+def _initialize_edit_project(
+    task_id, audio_file, audio_duration, subtitle_path, clip_records,
+    final_video_path, combined_video_path,
+):
+    """Builds the Edit feature's initial project.json right after the first video finishes
+    generating. Best-effort: the Edit feature is additive, so a failure here (disk full,
+    permissions) must not fail video generation that has already succeeded — same
+    non-fatal-diagnostic-data philosophy as _enrich_clip_records_with_material_sources."""
+    try:
+        task_dir = utils.task_dir(task_id)
+        audio_dir_for_file = os.path.dirname(audio_file)
+        candidate_original = os.path.join(audio_dir_for_file, "original.mp3")
+        audio_original_path = (
+            candidate_original if os.path.exists(candidate_original) else audio_file
+        )
+        enriched_clips = _enrich_clip_records_with_material_sources(task_id, clip_records)
+        ProjectManager(task_id).initialize(
+            audio_original=os.path.relpath(audio_original_path, task_dir),
+            audio_working=os.path.relpath(audio_file, task_dir),
+            audio_duration=audio_duration,
+            subtitle_path=os.path.relpath(subtitle_path, task_dir) if subtitle_path else "",
+            clips=enriched_clips,
+            export_path=os.path.relpath(final_video_path, task_dir),
+            combined_video=os.path.relpath(combined_video_path, task_dir),
+        )
+    except Exception as exc:
+        logger.warning(f"failed to initialize edit project for task {task_id}: {exc}")
+
+
+def _load_params_for_task(task_id: str) -> VideoParams | None:
+    """Reconstructs VideoParams from script.json — the same round-trip webui/Main.py's
+    "Regenerate Task" flow already uses (_load_task_restore_payload). Lets the Edit feature's
+    regenerate_clip/regenerate_subtitle_line/reorder_clip work from just a task_id, without the
+    original submission's params being passed back in."""
+    script_data = task_artifacts.read_script_data(task_id)
+    raw_params = script_data.get("params")
+    if not isinstance(raw_params, dict):
+        return None
+    try:
+        return VideoParams.model_validate(raw_params)
+    except Exception as exc:
+        logger.warning(f"failed to reconstruct params for task {task_id}: {exc}")
+        return None
+
+
+def regenerate_clip(task_id: str, clip_id: str, new_search_term: str) -> bool:
+    """Replace-one-clip edit (post-generation Edit feature — see ProjectManager, the approved
+    plan's Part 2§C). Downloads one replacement clip, forces it to the same duration as the slot
+    it's replacing (keeps audio/subtitle sync automatic, no resync needed), recombines just the
+    clip list via video.recombine_clips() (no TTS/search re-run for the rest of the video), and
+    ONLY on render success commits the new project state — render first, mutate project.json
+    second, the transactionality fix from the design review. Returns True on success; any
+    failure marks the task failed and leaves project.json untouched.
+    """
+    pm = ProjectManager(task_id)
+    if not pm.acquire_lock():
+        _mark_task_failed(task_id, "edit", "another edit is already running for this task")
+        return False
+
+    try:
+        video_subject = _existing_video_subject(task_id)
+        sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=0)
+
+        try:
+            project = pm.load()
+        except FileNotFoundError:
+            _mark_task_failed(task_id, "edit", "no editable project for this task")
+            return False
+
+        clip = next((c for c in project.get("clips", []) if c.get("id") == clip_id), None)
+        if clip is None:
+            _mark_task_failed(task_id, "edit", f"clip not found: {clip_id}")
+            return False
+
+        params = _load_params_for_task(task_id)
+        if params is None:
+            _mark_task_failed(
+                task_id, "edit", "could not reconstruct video parameters for this task"
+            )
+            return False
+
+        target_duration = float(clip.get("duration") or 0)
+        if target_duration <= 0:
+            _mark_task_failed(task_id, "edit", f"clip has no usable duration: {clip_id}")
+            return False
+
+        task_dir = utils.task_dir(task_id)
+        aspect = VideoAspect(params.video_aspect)
+        video_width, video_height = aspect.to_resolution()
+        transition_value = getattr(
+            params.video_transition_mode, "value", params.video_transition_mode
+        )
+
+        fetched = material.fetch_single_replacement_clip(
+            task_id=task_id,
+            search_term=new_search_term,
+            target_duration=target_duration,
+            video_source=params.video_source or "pexels",
+            video_aspect=aspect,
+        )
+        if fetched is None:
+            _mark_task_failed(
+                task_id, "edit", f"no replacement clip found for: {new_search_term!r}"
+            )
+            return False
+
+        source_path = fetched["local_path"]
+        try:
+            probe_clip = video._open_video_clip_quietly(source_path)
+            source_duration = probe_clip.duration
+            video.close_clip(probe_clip)
+        except Exception as exc:
+            _mark_task_failed(task_id, "edit", f"failed to read replacement clip: {exc}")
+            return False
+
+        subclip_item = video.SubClippedVideoClip(
+            file_path=source_path,
+            start_time=0,
+            end_time=min(target_duration, source_duration),
+            source_file_path=source_path,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="mpt-replace-clip-") as scratch_dir:
+            temp_clip_path = os.path.join(scratch_dir, "replacement.mp4")
+            prepared = video._prepare_clip_for_slot(
+                subclip_item,
+                video_width,
+                video_height,
+                1.0,  # replacement clips are not subject to the global clip-speed setting
+                transition_value,
+                target_duration,
+                temp_clip_path,
+            )
+            if prepared is None:
+                _mark_task_failed(task_id, "edit", "failed to prepare replacement clip")
+                return False
+
+            clip_file_paths = [
+                temp_clip_path if c["id"] == clip_id else os.path.join(task_dir, c["file"])
+                for c in project["clips"]
+            ]
+            next_revision = project.get("project_revision", 0) + 1
+            audio_file = os.path.join(task_dir, project["audio"]["working"])
+            subtitle_path = (
+                os.path.join(task_dir, project["subtitle"]) if project.get("subtitle") else ""
+            )
+
+            try:
+                combined_path, export_path = video.recombine_clips(
+                    clip_file_paths=clip_file_paths,
+                    audio_file=audio_file,
+                    subtitle_path=subtitle_path,
+                    output_dir=task_dir,
+                    params=params,
+                    export_version=next_revision,
+                    threads=params.n_threads or 2,
+                )
+            except Exception as exc:
+                _mark_task_failed(task_id, "edit", f"failed to render replacement: {exc}")
+                return False
+
+            # Render succeeded — only now is it safe to move the replacement clip into its
+            # durable home and commit the new project state.
+            final_clip_path = os.path.join(task_dir, "clips", f"clip-{clip_id}.mp4")
+            os.makedirs(os.path.dirname(final_clip_path), exist_ok=True)
+            shutil.copy2(temp_clip_path, final_clip_path)
+
+        source_record = fetched.get("source_record") or {}
+        resolved_term = source_record.get("search_term") or new_search_term
+        pm.update_clip(
+            clip_id,
+            file=os.path.relpath(final_clip_path, task_dir),
+            search_term=resolved_term,
+            provider=source_record.get("provider"),
+            asset_id=source_record.get("asset_id"),
+        )
+        pm.commit_export(
+            os.path.relpath(export_path, task_dir),
+            "replace_clip",
+            {
+                "clip_id": clip_id,
+                "from_term": clip.get("search_term"),
+                "to_term": resolved_term,
+            },
+            combined_video=os.path.relpath(combined_path, task_dir),
+        )
+
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_COMPLETE, progress=100, videos=[export_path],
+            video_subject=video_subject,
+        )
+        return True
+    finally:
+        pm.release_lock()
+
+
+def regenerate_subtitle_line(task_id: str, cue_index: int, new_text: str) -> bool:
+    """Subtitle text-fix edit (post-generation Edit feature, plan Part 2§D). Writes a NEW
+    versioned subtitle file with one cue's text patched (voice.write_subtitle_cue_text — never
+    mutates the shared subtitle.srt in place), then re-runs ONLY the mux+subtitle-burn step
+    (video.generate_video) against the project's current combined video. Never touches footage,
+    TTS, or ffmpeg-concat/search — the cheapest edit type. Same lock/render-before-commit
+    discipline as regenerate_clip: the render must succeed on disk before project.json changes.
+    """
+    pm = ProjectManager(task_id)
+    if not pm.acquire_lock():
+        _mark_task_failed(task_id, "edit", "another edit is already running for this task")
+        return False
+
+    try:
+        video_subject = _existing_video_subject(task_id)
+        sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=0)
+
+        try:
+            project = pm.load()
+        except FileNotFoundError:
+            _mark_task_failed(task_id, "edit", "no editable project for this task")
+            return False
+
+        params = _load_params_for_task(task_id)
+        if params is None:
+            _mark_task_failed(
+                task_id, "edit", "could not reconstruct video parameters for this task"
+            )
+            return False
+
+        task_dir = utils.task_dir(task_id)
+        subtitle_rel = project.get("subtitle")
+        if not subtitle_rel:
+            _mark_task_failed(task_id, "edit", "this task has no subtitle file")
+            return False
+        current_subtitle_path = os.path.join(task_dir, subtitle_rel)
+
+        combined_path = pm.get_combined_video_path()
+        if not combined_path or not os.path.exists(combined_path):
+            _mark_task_failed(task_id, "edit", "no combined video available to re-render from")
+            return False
+
+        next_revision = project.get("project_revision", 0) + 1
+        new_subtitle_path = os.path.join(task_dir, "exports", f"subtitle_v{next_revision}.srt")
+        old_text = voice.write_subtitle_cue_text(
+            current_subtitle_path, new_subtitle_path, cue_index, new_text
+        )
+        if old_text is None:
+            _mark_task_failed(task_id, "edit", f"subtitle cue not found: {cue_index}")
+            return False
+
+        audio_file = os.path.join(task_dir, project["audio"]["working"])
+        export_path = os.path.join(task_dir, "exports", f"final_v{next_revision}.mp4")
+        os.makedirs(os.path.dirname(export_path), exist_ok=True)
+
+        try:
+            video.generate_video(
+                video_path=combined_path,
+                audio_path=audio_file,
+                subtitle_path=new_subtitle_path,
+                output_file=export_path,
+                params=params,
+            )
+        except Exception as exc:
+            _mark_task_failed(task_id, "edit", f"failed to render subtitle fix: {exc}")
+            return False
+        if not os.path.exists(export_path):
+            _mark_task_failed(task_id, "edit", "subtitle re-render produced no output file")
+            return False
+
+        pm.commit_export(
+            os.path.relpath(export_path, task_dir),
+            "edit_subtitle",
+            {"cue_index": cue_index, "from_text": old_text, "to_text": new_text},
+            subtitle=os.path.relpath(new_subtitle_path, task_dir),
+        )
+
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_COMPLETE, progress=100, videos=[export_path],
+            video_subject=video_subject,
+        )
+        return True
+    finally:
+        pm.release_lock()
+
+
+def reorder_clip(task_id: str, clip_id: str, direction: str) -> bool:
+    """Reorder edit (post-generation Edit feature, plan Part 2§F): swaps a clip with its
+    immediate neighbor. Duration-preserving — no clip's own length changes, so audio/subtitle
+    stay in sync automatically, same guarantee as regenerate_clip. Same lock/render-before-commit
+    discipline as regenerate_clip/regenerate_subtitle_line: the swap is computed here only to
+    build the render's clip list, and ProjectManager.reorder() (the actual swap+persist) is not
+    called until that render has already succeeded on disk.
+
+    UI-level caveat (not enforced here, surfaced by the caller): reordering keeps total duration
+    exact, but a clip's footage was originally picked to match the narration playing at its
+    ORIGINAL position — moving it can make the visual stop matching what's being said at that
+    point in the audio. Content-relevance risk, not a sync bug.
+    """
+    if direction not in ("up", "down"):
+        _mark_task_failed(task_id, "edit", f"invalid reorder direction: {direction}")
+        return False
+
+    pm = ProjectManager(task_id)
+    if not pm.acquire_lock():
+        _mark_task_failed(task_id, "edit", "another edit is already running for this task")
+        return False
+
+    try:
+        video_subject = _existing_video_subject(task_id)
+        sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=0)
+
+        try:
+            project = pm.load()
+        except FileNotFoundError:
+            _mark_task_failed(task_id, "edit", "no editable project for this task")
+            return False
+
+        clips = project.get("clips", [])
+        index = next((i for i, c in enumerate(clips) if c.get("id") == clip_id), None)
+        if index is None:
+            _mark_task_failed(task_id, "edit", f"clip not found: {clip_id}")
+            return False
+        swap_with = index - 1 if direction == "up" else index + 1
+        if swap_with < 0 or swap_with >= len(clips):
+            _mark_task_failed(
+                task_id, "edit", "cannot move clip past the start/end of the timeline"
+            )
+            return False
+
+        params = _load_params_for_task(task_id)
+        if params is None:
+            _mark_task_failed(
+                task_id, "edit", "could not reconstruct video parameters for this task"
+            )
+            return False
+
+        # Proposed new order, built purely to render the candidate output — not persisted yet.
+        # pm.reorder() below (after the render succeeds) performs and saves this same swap.
+        reordered_clips = list(clips)
+        reordered_clips[index], reordered_clips[swap_with] = (
+            reordered_clips[swap_with],
+            reordered_clips[index],
+        )
+
+        task_dir = utils.task_dir(task_id)
+        clip_file_paths = [os.path.join(task_dir, c["file"]) for c in reordered_clips]
+        audio_file = os.path.join(task_dir, project["audio"]["working"])
+        subtitle_path = (
+            os.path.join(task_dir, project["subtitle"]) if project.get("subtitle") else ""
+        )
+        next_revision = project.get("project_revision", 0) + 1
+
+        try:
+            combined_path, export_path = video.recombine_clips(
+                clip_file_paths=clip_file_paths,
+                audio_file=audio_file,
+                subtitle_path=subtitle_path,
+                output_dir=task_dir,
+                params=params,
+                export_version=next_revision,
+                threads=params.n_threads or 2,
+            )
+        except Exception as exc:
+            _mark_task_failed(task_id, "edit", f"failed to render reordered video: {exc}")
+            return False
+
+        # Render succeeded — only now perform and persist the actual swap.
+        moved_clip = clips[index]
+        pm.reorder(clip_id, direction)
+        pm.commit_export(
+            os.path.relpath(export_path, task_dir),
+            "reorder_clip",
+            {
+                "clip_id": clip_id,
+                "direction": direction,
+                "search_term": moved_clip.get("search_term"),
+            },
+            combined_video=os.path.relpath(combined_path, task_dir),
+        )
+
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_COMPLETE, progress=100, videos=[export_path],
+            video_subject=video_subject,
+        )
+        return True
+    finally:
+        pm.release_lock()
+
+
+def undo_last_edit(task_id: str) -> bool:
+    """Undo the most recent edit (post-generation Edit feature, plan Part 2§G). Every edit's
+    commit_export() already wrote a full-state snapshot of the revision it replaced (see
+    ProjectManager._write_revision_snapshot), and never overwrites a prior export file — so undo
+    is a pure restore of that snapshot, no re-render needed: the matching export already exists
+    on disk. Same lock discipline as the other edit entry points, though the restore itself is
+    effectively instant.
+    """
+    pm = ProjectManager(task_id)
+    if not pm.acquire_lock():
+        _mark_task_failed(task_id, "edit", "another edit is already running for this task")
+        return False
+
+    try:
+        video_subject = _existing_video_subject(task_id)
+        sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=0)
+
+        try:
+            project = pm.undo_last_edit()
+        except FileNotFoundError:
+            _mark_task_failed(task_id, "edit", "no editable project for this task")
+            return False
+        except ValueError as exc:
+            _mark_task_failed(task_id, "edit", str(exc))
+            return False
+
+        task_dir = utils.task_dir(task_id)
+        exports = project.get("exports", [])
+        if not exports:
+            _mark_task_failed(task_id, "edit", "restored revision has no export to show")
+            return False
+        latest_export = os.path.join(task_dir, exports[-1])
+        if not os.path.exists(latest_export):
+            _mark_task_failed(
+                task_id, "edit", f"restored export is missing on disk: {latest_export}"
+            )
+            return False
+
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_COMPLETE, progress=100, videos=[latest_export],
+            video_subject=video_subject,
+        )
+        return True
+    finally:
+        pm.release_lock()
+
+
+def restore_to_revision(task_id: str, revision: int) -> bool:
+    """Jump to an arbitrary past revision (post-generation Edit feature, plan Part 2§G/§H — the
+    WebUI history panel's per-entry "Restore" button, as opposed to undo_last_edit's "step back
+    one" shortcut). Same instant-restore mechanism as undo_last_edit: every past revision's full
+    state was already snapshotted by a prior commit_export(), so this is just ProjectManager
+    swapping project.json to that snapshot — no re-render.
+    """
+    pm = ProjectManager(task_id)
+    if not pm.acquire_lock():
+        _mark_task_failed(task_id, "edit", "another edit is already running for this task")
+        return False
+
+    try:
+        video_subject = _existing_video_subject(task_id)
+        sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=0)
+
+        try:
+            project = pm.restore_revision(revision)
+        except FileNotFoundError as exc:
+            _mark_task_failed(task_id, "edit", str(exc))
+            return False
+
+        task_dir = utils.task_dir(task_id)
+        exports = project.get("exports", [])
+        if not exports:
+            _mark_task_failed(task_id, "edit", "restored revision has no export to show")
+            return False
+        latest_export = os.path.join(task_dir, exports[-1])
+        if not os.path.exists(latest_export):
+            _mark_task_failed(
+                task_id, "edit", f"restored export is missing on disk: {latest_export}"
+            )
+            return False
+
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_COMPLETE, progress=100, videos=[latest_export],
+            video_subject=video_subject,
+        )
+        return True
+    finally:
+        pm.release_lock()
+
+
+def apply_edit_plan(task_id: str, actions: list[dict]) -> bool:
+    """Executes a validated multi-action edit plan (post-generation Edit feature, plan Part
+    2§E — the free-text/LLM path) as ONE atomic commit: every replace_clip and edit_subtitle
+    action in the plan is applied together in a single recombine_clips() render and a single
+    commit_export(), so a batch produced from one free-text prompt ("replace every beach clip
+    and fix the typo in clip 3") undoes as one step, not N. Callers MUST pass the output of
+    llm.interpret_edit_request() already filtered through llm.validate_edit_plan() — this
+    function trusts clip_id/cue_index values are valid and does not re-validate against the
+    project (any action referencing an unknown clip_id/cue_index is silently dropped, same
+    fail-safe posture as validate_edit_plan, not re-raised as an error).
+
+    Same render-before-commit discipline as the single-action edit functions: nothing is written
+    to project.json until the render has already succeeded on disk.
+    """
+    pm = ProjectManager(task_id)
+    if not pm.acquire_lock():
+        _mark_task_failed(task_id, "edit", "another edit is already running for this task")
+        return False
+
+    try:
+        video_subject = _existing_video_subject(task_id)
+        sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=0)
+
+        try:
+            project = pm.load()
+        except FileNotFoundError:
+            _mark_task_failed(task_id, "edit", "no editable project for this task")
+            return False
+
+        params = _load_params_for_task(task_id)
+        if params is None:
+            _mark_task_failed(
+                task_id, "edit", "could not reconstruct video parameters for this task"
+            )
+            return False
+
+        task_dir = utils.task_dir(task_id)
+        clips = project.get("clips", [])
+        clip_by_id = {c["id"]: c for c in clips}
+        current_subtitle_rel = project.get("subtitle")
+        current_subtitle_path = (
+            os.path.join(task_dir, current_subtitle_rel) if current_subtitle_rel else ""
+        )
+        cue_count = (
+            len(voice.read_subtitle_cues(current_subtitle_path)) if current_subtitle_path else 0
+        )
+
+        # Actions are supposed to already be validate_edit_plan()'s output (see docstring), but
+        # this defensively drops any stray out-of-range reference the same way clip_id is
+        # filtered below, rather than failing the WHOLE batch (including otherwise-valid clip
+        # replacements) over one bad subtitle reference. Last action wins if the plan somehow
+        # contains duplicate targets for the same clip_id/cue_index — plain dict overwrite via
+        # insertion order.
+        replace_actions: dict[str, str] = {}
+        subtitle_edits: dict[int, str] = {}
+        for action in actions:
+            if action.get("action") == "replace_clip" and action.get("clip_id") in clip_by_id:
+                replace_actions[action["clip_id"]] = action.get("new_search_term")
+            elif action.get("action") == "edit_subtitle" and isinstance(
+                action.get("cue_index"), int
+            ) and 0 <= action["cue_index"] < cue_count:
+                subtitle_edits[action["cue_index"]] = action.get("new_text")
+
+        if not replace_actions and not subtitle_edits:
+            _mark_task_failed(task_id, "edit", "edit plan contained no actionable changes")
+            return False
+
+        aspect = VideoAspect(params.video_aspect)
+        video_width, video_height = aspect.to_resolution()
+        transition_value = getattr(
+            params.video_transition_mode, "value", params.video_transition_mode
+        )
+
+        with tempfile.TemporaryDirectory(prefix="mpt-batch-edit-") as scratch_dir:
+            prepared_clips: dict[str, tuple[str, dict]] = {}
+            for clip_id, new_search_term in replace_actions.items():
+                clip = clip_by_id[clip_id]
+                target_duration = float(clip.get("duration") or 0)
+                if target_duration <= 0:
+                    _mark_task_failed(task_id, "edit", f"clip has no usable duration: {clip_id}")
+                    return False
+
+                fetched = material.fetch_single_replacement_clip(
+                    task_id=task_id,
+                    search_term=new_search_term,
+                    target_duration=target_duration,
+                    video_source=params.video_source or "pexels",
+                    video_aspect=aspect,
+                )
+                if fetched is None:
+                    _mark_task_failed(
+                        task_id, "edit", f"no replacement clip found for: {new_search_term!r}"
+                    )
+                    return False
+
+                source_path = fetched["local_path"]
+                try:
+                    probe_clip = video._open_video_clip_quietly(source_path)
+                    source_duration = probe_clip.duration
+                    video.close_clip(probe_clip)
+                except Exception as exc:
+                    _mark_task_failed(task_id, "edit", f"failed to read replacement clip: {exc}")
+                    return False
+
+                subclip_item = video.SubClippedVideoClip(
+                    file_path=source_path,
+                    start_time=0,
+                    end_time=min(target_duration, source_duration),
+                    source_file_path=source_path,
+                )
+                temp_clip_path = os.path.join(scratch_dir, f"replacement-{clip_id}.mp4")
+                prepared = video._prepare_clip_for_slot(
+                    subclip_item,
+                    video_width,
+                    video_height,
+                    1.0,  # replacement clips are not subject to the global clip-speed setting
+                    transition_value,
+                    target_duration,
+                    temp_clip_path,
+                )
+                if prepared is None:
+                    _mark_task_failed(
+                        task_id, "edit", f"failed to prepare replacement clip: {clip_id}"
+                    )
+                    return False
+                prepared_clips[clip_id] = (temp_clip_path, fetched.get("source_record") or {})
+
+            clip_file_paths = [
+                prepared_clips[c["id"]][0] if c["id"] in prepared_clips
+                else os.path.join(task_dir, c["file"])
+                for c in clips
+            ]
+
+            next_revision = project.get("project_revision", 0) + 1
+            audio_file = os.path.join(task_dir, project["audio"]["working"])
+            render_subtitle_path = current_subtitle_path
+            old_subtitle_texts: dict[int, str] = {}
+
+            if subtitle_edits:
+                render_subtitle_path = os.path.join(
+                    task_dir, "exports", f"subtitle_v{next_revision}.srt"
+                )
+                old_subtitle_texts = voice.write_subtitle_cue_texts(
+                    current_subtitle_path, render_subtitle_path, subtitle_edits
+                )
+                if old_subtitle_texts is None:
+                    # subtitle_edits was already filtered against cue_count above, so this
+                    # should be unreachable outside a concurrent modification — kept as a
+                    # non-destructive safety net rather than trusting that can never happen.
+                    _mark_task_failed(
+                        task_id, "edit", "one or more subtitle cue indices were out of range"
+                    )
+                    return False
+
+            try:
+                combined_path, export_path = video.recombine_clips(
+                    clip_file_paths=clip_file_paths,
+                    audio_file=audio_file,
+                    subtitle_path=render_subtitle_path,
+                    output_dir=task_dir,
+                    params=params,
+                    export_version=next_revision,
+                    threads=params.n_threads or 2,
+                )
+            except Exception as exc:
+                _mark_task_failed(task_id, "edit", f"failed to render batch edit: {exc}")
+                return False
+
+            # Render succeeded — only now move replacement clips into their durable homes and
+            # commit the new project state.
+            replaced_summary = []
+            for clip_id, (temp_clip_path, source_record) in prepared_clips.items():
+                final_clip_path = os.path.join(task_dir, "clips", f"clip-{clip_id}.mp4")
+                os.makedirs(os.path.dirname(final_clip_path), exist_ok=True)
+                shutil.copy2(temp_clip_path, final_clip_path)
+                resolved_term = source_record.get("search_term") or replace_actions[clip_id]
+                pm.update_clip(
+                    clip_id,
+                    file=os.path.relpath(final_clip_path, task_dir),
+                    search_term=resolved_term,
+                    provider=source_record.get("provider"),
+                    asset_id=source_record.get("asset_id"),
+                )
+                replaced_summary.append({
+                    "clip_id": clip_id,
+                    "from_term": clip_by_id[clip_id].get("search_term"),
+                    "to_term": resolved_term,
+                })
+
+        subtitle_summary = [
+            {"cue_index": cue_index, "from_text": old_text, "to_text": subtitle_edits[cue_index]}
+            for cue_index, old_text in old_subtitle_texts.items()
+        ]
+        pm.commit_export(
+            os.path.relpath(export_path, task_dir),
+            "batch_edit",
+            {"replaced_clips": replaced_summary, "edited_subtitles": subtitle_summary},
+            combined_video=os.path.relpath(combined_path, task_dir),
+            subtitle=(
+                os.path.relpath(render_subtitle_path, task_dir) if subtitle_edits else None
+            ),
+        )
+
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_COMPLETE, progress=100, videos=[export_path],
+            video_subject=video_subject,
+        )
+        return True
+    finally:
+        pm.release_lock()
 
 
 def _patch_cross_post_state(task_id: str, **kwargs) -> bool | None:
@@ -1141,6 +1982,13 @@ def _run_pipeline(
             "failed to prepare narration audio",
         )
 
+    # params.target_video_length is the prime controller of total video length (see schema.py) —
+    # applied here, right after audio exists and before anything downstream consumes its
+    # duration, so search/assembly/mux never even see the uncapped length.
+    audio_file, audio_duration, length_capped = _apply_video_length_cap(
+        task_id, audio_file, audio_duration, params
+    )
+
     sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=30)
 
     if stop_at == "audio":
@@ -1156,6 +2004,12 @@ def _run_pipeline(
     subtitle_path = generate_subtitle(
         task_id, params, video_script, sub_maker, audio_file
     )
+    if length_capped:
+        # The edge-tts subtitle provider builds cues from sub_maker's full, untrimmed
+        # word-boundary timing regardless of which audio file path was passed in, so it still
+        # needs this explicit trim; the whisper provider (which re-transcribes audio_file
+        # directly) already produced a correctly-short file, and trimming is a safe no-op there.
+        voice.trim_subtitle_file(subtitle_path, params.target_video_length)
 
     if stop_at == "subtitle":
         sm.state.update_task(

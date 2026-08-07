@@ -61,6 +61,27 @@ def write_script_data(task_id: str, payload: Mapping[str, Any]) -> None:
     _write_json_atomic(_script_file(task_id), payload)
 
 
+def read_script_data(task_id: str) -> dict[str, Any]:
+    """读取任务的 ``script.json`` 清单；文件不存在或损坏时返回空字典而不是抛出异常。
+
+    Used by generate_final_videos() to join combine_videos()'s clip_records against
+    material_sources (search_term/provider/asset_id) when building the Edit feature's initial
+    project.json — this is diagnostic/UX data, so a missing or corrupt script.json should degrade
+    the join, not fail video generation."""
+    try:
+        with _script_file(task_id).open("r", encoding="utf-8") as script_file:
+            payload = json.load(script_file)
+        return payload if isinstance(payload, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        logger.warning(
+            f"failed to read task script data: task_id={task_id}, "
+            f"error={type(exc).__name__}, detail={exc}"
+        )
+        return {}
+
+
 def patch_script_data(task_id: str, **updates: Any) -> bool:
     """
     在保留原有字段的前提下补充任务清单，失败时返回 ``False``。
