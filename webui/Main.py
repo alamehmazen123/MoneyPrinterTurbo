@@ -37,6 +37,7 @@ from app.models.llm_provider import (
 from app.models.schema import (
     MaterialInfo,
     VideoAspect,
+    VideoCartoonStyle,
     VideoConcatMode,
     VideoParams,
     VideoTransitionMode,
@@ -999,6 +1000,10 @@ def _apply_pending_task_restore():
     _set_stable_widget_value(
         "video_transition_mode_select",
         params.get("video_transition_mode") or VideoTransitionMode.none.value,
+    )
+    _set_stable_widget_value(
+        "video_cartoon_style_select",
+        params.get("video_cartoon_style") or VideoCartoonStyle.none.value,
     )
     _set_stable_widget_value(
         f"video_aspect_for_{video_source}",
@@ -2750,6 +2755,26 @@ def _render_video_settings(panel, params):
                 )[value],
             )
             params.video_transition_mode = VideoTransitionMode(selected_transition_mode)
+
+            # 卡通风格滤镜
+            video_cartoon_styles = [
+                (tr("No Cartoon Effect"), VideoCartoonStyle.none.value),
+                (tr("Classic Cartoon"), VideoCartoonStyle.classic.value),
+                (tr("Sketch"), VideoCartoonStyle.sketch.value),
+                (tr("Comic"), VideoCartoonStyle.comic.value),
+                (tr("Minimal"), VideoCartoonStyle.minimal.value),
+                (tr("Watercolor"), VideoCartoonStyle.watercolor.value),
+            ]
+            selected_cartoon_style = stable_selectbox(
+                tr("Video Cartoon Style"),
+                options=[value for _, value in video_cartoon_styles],
+                default_value=VideoCartoonStyle.none.value,
+                key="video_cartoon_style_select",
+                format_func=lambda value: dict(
+                    (v, label) for label, v in video_cartoon_styles
+                )[value],
+            )
+            params.video_cartoon_style = VideoCartoonStyle(selected_cartoon_style)
 
             video_aspect_ratios = [
                 (tr("Portrait"), VideoAspect.portrait.value),

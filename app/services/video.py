@@ -35,6 +35,7 @@ from app.models import const
 from app.models.schema import (
     MaterialInfo,
     VideoAspect,
+    VideoCartoonStyle,
     VideoConcatMode,
     VideoParams,
     VideoTransitionMode,
@@ -549,9 +550,10 @@ def _prepare_clip_for_slot(
     transition_value,
     max_clip_duration: int,
     output_path: str,
+    cartoon_style: Optional[str] = None,
 ) -> Optional["SubClippedVideoClip"]:
     """Renders one subclip into its final on-screen form — subclip, speed, letterbox/resize,
-    transition, max-duration cap — and writes it to output_path. Factored out of
+    cartoon style, transition, max-duration cap — and writes it to output_path. Factored out of
     combine_videos()'s main assembly loop so the post-generation Edit feature's replace-clip
     flow (task.py's regenerate_clip) can put a new piece of footage through the *exact* same
     visual pipeline as an originally-generated clip, rather than duplicating this logic.
@@ -588,6 +590,10 @@ def _prepare_clip_for_slot(
                 background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
                 clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
                 clip = CompositeVideoClip([background, clip_resized])
+
+        # Cartoon style is the base "look" of the clip; transitions (fade/slide/zoom) then
+        # animate on top of it, so this must run before the transition dispatch below.
+        clip = video_effects.apply_cartoon_style(clip, cartoon_style)
 
         shuffle_side = random.choice(["left", "right", "top", "bottom"])
         if transition_value in (None, VideoTransitionMode.none.value):
@@ -675,6 +681,7 @@ def combine_videos(
     max_clip_duration: int = 5,
     threads: int = 2,
     clip_speed: float = 1.0,
+    video_cartoon_style: VideoCartoonStyle = None,
 ) -> Tuple[str, List[dict]]:
     audio_clip = AudioFileClip(audio_file)
     try:
@@ -693,6 +700,7 @@ def combine_videos(
 
     # 兼容 API 直接调用时未传转场模式的情况，避免后续访问 .value 时崩溃。
     transition_value = getattr(video_transition_mode, "value", video_transition_mode)
+    cartoon_style_value = getattr(video_cartoon_style, "value", video_cartoon_style)
     normalized_clip_speed = utils.normalize_clip_speed(clip_speed)
     if normalized_clip_speed != 1.0:
         # 只记录一次最终生效值，既方便定位 API 越界参数被归一化的问题，
@@ -779,6 +787,7 @@ def combine_videos(
             transition_value,
             max_clip_duration,
             clip_file,
+            cartoon_style=cartoon_style_value,
         )
         if prepared is None:
             continue

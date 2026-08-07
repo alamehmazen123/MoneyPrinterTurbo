@@ -1,3 +1,6 @@
+from typing import Optional
+
+import cv2
 import numpy as np
 from moviepy import Clip, ColorClip, CompositeVideoClip, vfx
 from PIL import Image
@@ -143,3 +146,123 @@ def zoomout_transition(clip: Clip, t: float) -> Clip:
         return _zoom_frame(get_frame(current_time), scale_factor)
 
     return clip.transform(scale_effect)
+
+
+# ---------------------------------------------------------------------------
+# Cartoon style filters
+#
+# Ported from the classical-CV recipes in github.com/Bhar07gavi/Cartoonify's
+# ai/cartoonify.py (no AI models — that repo also offers AnimeGAN ONNX models for some
+# styles, deliberately not used here to keep this CPU-friendly and dependency-light).
+# ---------------------------------------------------------------------------
+
+# Heavier filters (bilateral filter, k-means) run on a downscaled copy of the frame and get
+# resized back up, mirroring Cartoonify's own ai/video_cartoon.py performance choice — running
+# them at full HD/portrait resolution on every frame of every clip would make renders
+# impractically slow on CPU-only hardware.
+_CARTOON_WORKING_MAX_WIDTH = 720
+
+
+def _resize_for_cartoon(frame: np.ndarray, max_width: int) -> np.ndarray:
+    height, width = frame.shape[:2]
+    if width <= max_width:
+        return frame
+    scale = max_width / width
+    return cv2.resize(
+        frame, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA
+    )
+
+
+def _resize_back(frame: np.ndarray, target_shape) -> np.ndarray:
+    target_height, target_width = target_shape[:2]
+    if frame.shape[0] == target_height and frame.shape[1] == target_width:
+        return frame
+    return cv2.resize(frame, (target_width, target_height), interpolation=cv2.INTER_LINEAR)
+
+
+def _edge_mask(gray: np.ndarray, median_blur_size: int, block_size: int, c: int) -> np.ndarray:
+    blurred = cv2.medianBlur(gray, median_blur_size)
+    return cv2.adaptiveThreshold(
+        blurred, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, block_size, c
+    )
+
+
+def _classic_cartoon_frame(frame: np.ndarray) -> np.ndarray:
+    """Standard bilateral-filter cartoon: bilaterally smoothed color, masked by a black edge
+    outline pulled from an adaptive-threshold pass on the grayscale frame."""
+    small = _resize_for_cartoon(frame, _CARTOON_WORKING_MAX_WIDTH)
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    edges = _edge_mask(gray, median_blur_size=5, block_size=9, c=5)
+    color = cv2.bilateralFilter(small, d=7, sigmaColor=60, sigmaSpace=60)
+    cartoon = cv2.bitwise_and(color, cv2.cvtColor(edges, cv2.COLOR_GRAY2RGB))
+    return _resize_back(cartoon, frame.shape)
+
+
+def _sketch_frame(frame: np.ndarray) -> np.ndarray:
+    """Pencil-sketch effect, ported near-verbatim from Cartoonify's sketch style: invert, blur,
+    color-dodge blend against the original grayscale, then punch up contrast. Cheap enough
+    (no bilateral filter/k-means) to run at full resolution."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+    inverted = 255 - gray
+    blurred = cv2.GaussianBlur(inverted, (21, 21), 0)
+    inverted_blur = 255 - blurred
+    sketch = cv2.divide(gray, inverted_blur, scale=256.0)
+    sketch = cv2.convertScaleAbs(sketch, alpha=1.2, beta=-12)
+    return cv2.cvtColor(sketch, cv2.COLOR_GRAY2RGB)
+
+
+def _comic_frame(frame: np.ndarray) -> np.ndarray:
+    """Bolder edges and higher contrast/saturation than the classic style, for a comic-book
+    look. Edge and color-boost parameters ported from Cartoonify's comic post-process."""
+    small = _resize_for_cartoon(frame, _CARTOON_WORKING_MAX_WIDTH)
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    edges = _edge_mask(gray, median_blur_size=7, block_size=9, c=7)
+    color = cv2.bilateralFilter(small, d=9, sigmaColor=80, sigmaSpace=80)
+    color = cv2.convertScaleAbs(color, alpha=1.25, beta=15)
+    cartoon = cv2.bitwise_and(color, cv2.cvtColor(edges, cv2.COLOR_GRAY2RGB))
+    return _resize_back(cartoon, frame.shape)
+
+
+_MINIMAL_KMEANS_K = 8
+
+
+def _minimal_frame(frame: np.ndarray) -> np.ndarray:
+    """Subtle, clean cartoon look: bilateral smoothing followed by k-means color quantization,
+    ported from Cartoonify's "minimal" post-process."""
+    small = _resize_for_cartoon(frame, _CARTOON_WORKING_MAX_WIDTH)
+    smoothed = cv2.bilateralFilter(small, d=15, sigmaColor=80, sigmaSpace=80)
+
+    samples = smoothed.reshape((-1, 3)).astype(np.float32)
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 1.0)
+    _, labels, centers = cv2.kmeans(
+        samples, _MINIMAL_KMEANS_K, None, criteria, 3, cv2.KMEANS_RANDOM_CENTERS
+    )
+    quantized = np.uint8(centers)[labels.flatten()].reshape(smoothed.shape)
+    return _resize_back(quantized, frame.shape)
+
+
+def _watercolor_frame(frame: np.ndarray) -> np.ndarray:
+    """Soft, edge-preserved painterly look via OpenCV's edge-preserving filter, ported from
+    Cartoonify's watercolor post-process."""
+    small = _resize_for_cartoon(frame, _CARTOON_WORKING_MAX_WIDTH)
+    watercolor = cv2.edgePreservingFilter(small, flags=1, sigma_s=60, sigma_r=0.4)
+    return _resize_back(watercolor, frame.shape)
+
+
+# Keyed by VideoCartoonStyle's raw string .value (not the enum itself) — matches this module's
+# existing convention where transition dispatch happens in video.py off plain string values,
+# keeping this utils module decoupled from app.models.schema.
+_CARTOON_FRAME_FUNCS = {
+    "Classic": _classic_cartoon_frame,
+    "Sketch": _sketch_frame,
+    "Comic": _comic_frame,
+    "Minimal": _minimal_frame,
+    "Watercolor": _watercolor_frame,
+}
+
+
+def apply_cartoon_style(clip: Clip, style: Optional[str]) -> Clip:
+    frame_func = _CARTOON_FRAME_FUNCS.get(style)
+    if frame_func is None:
+        return clip
+    return clip.transform(lambda get_frame, t: frame_func(get_frame(t)))

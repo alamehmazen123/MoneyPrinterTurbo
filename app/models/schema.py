@@ -31,6 +31,15 @@ class VideoTransitionMode(str, Enum):
     zoom_out = "ZoomOut"
 
 
+class VideoCartoonStyle(str, Enum):
+    none = None
+    classic = "Classic"
+    sketch = "Sketch"
+    comic = "Comic"
+    minimal = "Minimal"
+    watercolor = "Watercolor"
+
+
 class VideoAspect(str, Enum):
     landscape = "16:9"
     portrait = "9:16"
@@ -82,6 +91,7 @@ class VideoParams(BaseModel):
     video_aspect: Optional[VideoAspect] = VideoAspect.portrait.value
     video_concat_mode: Optional[VideoConcatMode] = VideoConcatMode.random.value
     video_transition_mode: Optional[VideoTransitionMode] = None
+    video_cartoon_style: Optional[VideoCartoonStyle] = None
     video_clip_duration: int = Field(default=5, ge=1)
     video_clip_speed: Optional[float] = 1.0
     match_materials_to_script: bool = False

@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from moviepy import ImageClip
 
-from app.models.schema import VideoTransitionMode
+from app.models.schema import VideoCartoonStyle, VideoTransitionMode
 from app.services.utils import video_effects
 
 
@@ -188,6 +188,67 @@ class TestZoomTransitions(unittest.TestCase):
             zoomed[center_y, center_x],
             frame[center_y, center_x],
             atol=1,
+        )
+
+
+class TestCartoonStyle(unittest.TestCase):
+    def test_schema_has_cartoon_style_members(self):
+        self.assertEqual(VideoCartoonStyle.classic.value, "Classic")
+        self.assertEqual(VideoCartoonStyle.sketch.value, "Sketch")
+        self.assertEqual(VideoCartoonStyle.comic.value, "Comic")
+        self.assertEqual(VideoCartoonStyle.minimal.value, "Minimal")
+        self.assertEqual(VideoCartoonStyle.watercolor.value, "Watercolor")
+        # Mirrors VideoTransitionMode.none's same `= None` quirk: str+Enum coerces the None
+        # value to the string "None", not Python's None singleton.
+        self.assertEqual(VideoCartoonStyle.none.value, "None")
+
+    def test_frame_functions_preserve_shape_and_dtype(self):
+        frame = _detail_frame(width=128, height=96)
+        frame_funcs = [
+            video_effects._classic_cartoon_frame,
+            video_effects._sketch_frame,
+            video_effects._comic_frame,
+            video_effects._minimal_frame,
+            video_effects._watercolor_frame,
+        ]
+
+        for frame_func in frame_funcs:
+            with self.subTest(frame_func=frame_func.__name__):
+                result = frame_func(frame)
+                self.assertEqual(result.shape, frame.shape)
+                self.assertEqual(result.dtype, frame.dtype)
+
+    def test_frame_functions_downscale_then_restore_original_size(self):
+        """滤镜内部会先缩放到工作分辨率再处理，确认高分辨率输入不会改变输出尺寸。"""
+        width = video_effects._CARTOON_WORKING_MAX_WIDTH * 2
+        frame = _detail_frame(width=width, height=width // 2)
+
+        result = video_effects._classic_cartoon_frame(frame)
+
+        self.assertEqual(result.shape, frame.shape)
+
+    def test_apply_cartoon_style_is_noop_for_none_and_unknown_styles(self):
+        clip = _gradient_clip()
+        self.addCleanup(clip.close)
+
+        for style in (None, "not-a-real-style", VideoCartoonStyle.none.value):
+            with self.subTest(style=style):
+                result = video_effects.apply_cartoon_style(clip, style)
+                self.assertIs(result, clip)
+
+    def test_apply_cartoon_style_transforms_frames_for_known_style(self):
+        clip = _gradient_clip(width=64, height=48)
+        self.addCleanup(clip.close)
+
+        styled = video_effects.apply_cartoon_style(clip, VideoCartoonStyle.sketch.value)
+        self.addCleanup(styled.close)
+
+        self.assertEqual(styled.duration, clip.duration)
+        original = clip.get_frame(0)
+        transformed = styled.get_frame(0)
+        self.assertEqual(transformed.shape, original.shape)
+        self.assertGreater(
+            np.abs(transformed.astype(int) - original.astype(int)).max(), 0
         )
 
 

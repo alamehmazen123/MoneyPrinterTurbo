@@ -768,6 +768,7 @@ def generate_final_videos(
     else:
         video_concat_mode = VideoConcatMode.random
     video_transition_mode = params.video_transition_mode
+    video_cartoon_style = params.video_cartoon_style
 
     _progress = 50
     for i in range(params.video_count):
@@ -786,6 +787,7 @@ def generate_final_videos(
             max_clip_duration=params.video_clip_duration,
             threads=params.n_threads,
             clip_speed=params.video_clip_speed,
+            video_cartoon_style=video_cartoon_style,
         )
 
         _progress += 50 / params.video_count / 2
@@ -957,6 +959,9 @@ def regenerate_clip(task_id: str, clip_id: str, new_search_term: str) -> bool:
         transition_value = getattr(
             params.video_transition_mode, "value", params.video_transition_mode
         )
+        cartoon_style_value = getattr(
+            params.video_cartoon_style, "value", params.video_cartoon_style
+        )
 
         fetched = material.fetch_single_replacement_clip(
             task_id=task_id,
@@ -997,6 +1002,7 @@ def regenerate_clip(task_id: str, clip_id: str, new_search_term: str) -> bool:
                 transition_value,
                 target_duration,
                 temp_clip_path,
+                cartoon_style=cartoon_style_value,
             )
             if prepared is None:
                 _mark_task_failed(task_id, "edit", "failed to prepare replacement clip")
@@ -1413,6 +1419,9 @@ def apply_edit_plan(task_id: str, actions: list[dict]) -> bool:
         transition_value = getattr(
             params.video_transition_mode, "value", params.video_transition_mode
         )
+        cartoon_style_value = getattr(
+            params.video_cartoon_style, "value", params.video_cartoon_style
+        )
 
         with tempfile.TemporaryDirectory(prefix="mpt-batch-edit-") as scratch_dir:
             prepared_clips: dict[str, tuple[str, dict]] = {}
@@ -1460,6 +1469,7 @@ def apply_edit_plan(task_id: str, actions: list[dict]) -> bool:
                     transition_value,
                     target_duration,
                     temp_clip_path,
+                    cartoon_style=cartoon_style_value,
                 )
                 if prepared is None:
                     _mark_task_failed(
