@@ -199,16 +199,35 @@ def _classic_cartoon_frame(frame: np.ndarray) -> np.ndarray:
 
 
 def _sketch_frame(frame: np.ndarray) -> np.ndarray:
-    """Pencil-sketch effect, ported near-verbatim from Cartoonify's sketch style: invert, blur,
-    color-dodge blend against the original grayscale, then punch up contrast. Cheap enough
-    (no bilateral filter/k-means) to run at full resolution."""
-    gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+    """Pencil-sketch effect: CLAHE contrast boost, then invert/blur/color-dodge blend against
+    the grayscale (Cartoonify's sketch style), then a percentile contrast stretch.
+
+    The plain color-dodge blend (ported near-verbatim from Cartoonify) only produces visible
+    shading where the source already has strong local contrast. Real video footage is often
+    hazy/flat-lit (overcast outdoor shots, underwater, soft indoor lighting) — on that kind of
+    frame the divide clips to near-pure white almost everywhere, rendering as a blank page
+    instead of a sketch. CLAHE (local histogram equalization) manufactures enough gradient for
+    the dodge blend to have something to draw even on flat source material, and the percentile
+    stretch afterwards (1st/99th percentile, not global min/max — a single stray dark pixel
+    would otherwise defeat a min/max stretch) restores visible line contrast in the result.
+
+    The (21, 21) blur kernel was tuned for small photos; at full video resolution (e.g.
+    1080x1920) it's relatively tiny, so downscaling to the shared working width first (like
+    every other style here) keeps its effective strength consistent regardless of the source
+    video's resolution."""
+    small = _resize_for_cartoon(frame, _CARTOON_WORKING_MAX_WIDTH)
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    gray = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
     inverted = 255 - gray
     blurred = cv2.GaussianBlur(inverted, (21, 21), 0)
     inverted_blur = 255 - blurred
     sketch = cv2.divide(gray, inverted_blur, scale=256.0)
-    sketch = cv2.convertScaleAbs(sketch, alpha=1.2, beta=-12)
-    return cv2.cvtColor(sketch, cv2.COLOR_GRAY2RGB)
+    low, high = np.percentile(sketch, [1, 99])
+    sketch = np.clip(
+        (sketch.astype(np.float32) - low) * (255.0 / max(high - low, 1.0)), 0, 255
+    ).astype(np.uint8)
+    sketch_rgb = cv2.cvtColor(sketch, cv2.COLOR_GRAY2RGB)
+    return _resize_back(sketch_rgb, frame.shape)
 
 
 def _comic_frame(frame: np.ndarray) -> np.ndarray:

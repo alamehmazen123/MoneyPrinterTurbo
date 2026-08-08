@@ -2,6 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -19,6 +20,15 @@ def _gradient_clip(width=64, height=48, duration=1.0):
     frame = np.stack(np.meshgrid(x, y), axis=-1).sum(axis=-1) % 256
     rgb = np.stack([frame] * 3, axis=-1).astype(np.uint8)
     return ImageClip(rgb).with_duration(duration)
+
+
+def _hazy_low_contrast_frame(width=1080, height=1920, seed=0):
+    """模拟水下/雾天/柔光室内等低对比度真实视频画面：整体偏亮、局部对比度很低，
+    没有硬边缘。用于回归测试素描风格在这类画面下不会整帧过曝成纯白。"""
+    rng = np.random.default_rng(seed)
+    base = rng.integers(120, 170, (height, width), dtype=np.uint8)
+    base = cv2.GaussianBlur(base, (0, 0), sigmaX=max(width, height) / 20)
+    return cv2.cvtColor(base, cv2.COLOR_GRAY2RGB)
 
 
 def _detail_frame(width=128, height=96):
@@ -226,6 +236,26 @@ class TestCartoonStyle(unittest.TestCase):
         result = video_effects._classic_cartoon_frame(frame)
 
         self.assertEqual(result.shape, frame.shape)
+
+    def test_sketch_frame_stays_readable_on_hazy_low_contrast_footage(self):
+        """回归测试：真实的雾天/水下/柔光视频画面对比度很低，此前的实现会让
+        color-dodge 除法几乎处处溢出到纯白，输出看起来像空白页而不是素描
+        （见用户反馈：Sketch 风格生成的视频"变成纯黑白，完全不像素描"）。
+        CLAHE 局部对比度增强 + 按分位数拉伸对比度之后，输出必须保留可见的
+        灰阶层次，而不是几乎全部被裁剪到 0 或 255。"""
+        frame = _hazy_low_contrast_frame()
+
+        result = video_effects._sketch_frame(frame)
+
+        gray = cv2.cvtColor(result, cv2.COLOR_RGB2GRAY)
+        frac_extreme = np.mean((gray < 10) | (gray > 245))
+        self.assertLess(
+            frac_extreme,
+            0.9,
+            "sketch output is nearly all pure black/white on low-contrast footage — "
+            "regression of the washed-out sketch bug",
+        )
+        self.assertGreater(gray.std(), 15)
 
     def test_apply_cartoon_style_is_noop_for_none_and_unknown_styles(self):
         clip = _gradient_clip()
