@@ -13,6 +13,18 @@ listen_port = 8080
 
 [app]
 
+# Optional protection for API routes and generated files under /tasks.
+# Leave empty for local backward-compatible access. When configured, clients
+# must send the same value in the x-api-key request header. Keep real keys only
+# in config.toml and never commit them.
+# API 路由和 /tasks 生成文件的可选保护。留空时保持本地免认证行为；
+# 配置后客户端必须通过 x-api-key 请求头传入同一个值。
+# Task artifact requests also require this header; a browser address bar cannot
+# attach custom headers, so authenticated clients should download them via HTTP.
+# 任务产物下载同样需要该请求头；浏览器地址栏无法附加自定义请求头，启用鉴权后
+# 应由 API 客户端携带请求头下载。
+api_key = ""
+
 # -----------------------------------------------------------------------------
 # General / 通用设置
 # -----------------------------------------------------------------------------
@@ -20,6 +32,23 @@ listen_port = 8080
 # Hide the basic configuration panel in the WebUI.
 # 是否隐藏 WebUI 基础配置面板。
 hide_config = false
+
+# Script generation backend. "local" keeps the existing LLM workflow.
+# "loomloom" uses a configured LoomLoom Market SkillBot to return multiple
+# independently generated script candidates. The WebUI integration is optional.
+script_generation_backend = "local"
+
+# LoomLoom Public API settings. The WebUI supports the public MoneyPrinterTurbo
+# SkillBot below out of the box. Configure the key in the WebUI or a private
+# config.toml, and never commit a real key. The fixed SkillBot accepts subject,
+# requirements, and candidateIndex for each row
+# and returns inline JSON {script, videoTerms} on port "output".
+loomloom_base_url = "https://loomloom.shengsuanyun.com/loom/v1"
+loomloom_api_token = ""
+loomloom_request_timeout_seconds = 30
+loomloom_poll_interval_seconds = 2
+loomloom_run_timeout_seconds = 600
+loomloom_video_run_timeout_seconds = 1800
 
 # Timeout in seconds for a single Edge TTS streaming request.
 # 单次 Edge TTS 流式请求超时时间。慢网络可适当调大，设置为 0 表示禁用超时。
@@ -33,7 +62,12 @@ tls_verify = true
 # Video Materials / 视频素材
 # -----------------------------------------------------------------------------
 
-# Available values: "pexels", "pixabay", "coverr", "local".
+# Available values: "pexels", "pixabay", "coverr", "wavespeed", "loomloom",
+# "local".
+# "wavespeed" generates brand-new clips with WaveSpeed AI text-to-video models
+# instead of searching stock footage; generation is billed per request.
+# "loomloom" is a paid Shengsuan Cloud source and requires explicit
+# confirmation in the WebUI before each generation request.
 video_source = "pexels"
 
 # API key lists support key rotation. Use straight ASCII double quotes and
@@ -48,6 +82,19 @@ pixabay_api_keys = []
 
 # Register at https://coverr.co/developers?ctx=header_navigation
 coverr_api_keys = []
+
+# WaveSpeed AI generates clips from your script keywords with text-to-video
+# models. Create an API key at https://wavespeed.ai
+wavespeed_api_keys = []
+# Optional. Any WaveSpeed text-to-video model id that accepts
+# prompt / aspect_ratio / duration works here.
+# wavespeed_text_to_video_model = "bytedance/seedance-2.0-fast/text-to-video"
+# The default model only accepts durations of 4-15 seconds. Requested clip
+# durations outside the range are clamped automatically before submission
+# (extra footage is trimmed by the editing pipeline). Override only if your
+# chosen model supports a different range.
+# wavespeed_min_duration = 4
+# wavespeed_max_duration = 15
 
 # Optional TwelveLabs integration for semantic material ranking and video QA.
 # Install the optional dependency with: uv sync --extra twelvelabs
@@ -82,16 +129,28 @@ sonilo_timeout = 600
 llm_provider = "moonshot"
 
 # Kimi / Moonshot AI
-# API key: https://platform.kimi.com/console/api-keys
+# API key: https://platform.kimi.com?track_id=track-2f5441d6ffd84c509dd079d78e9db5dc&aff=moneyprinterturbo
 moonshot_api_key = ""
 moonshot_base_url = ""
 moonshot_model_name = ""
+
+# Shengsuan Cloud, OpenAI-compatible multi-model API.
+# API docs: https://lean.shengsuanyun.com/apidocs/api/openai-api
+shengsuanyun_api_key = ""
+shengsuanyun_base_url = ""
+shengsuanyun_model_name = ""
 
 # OpenAI or another OpenAI Chat Completions-compatible provider.
 # API key: https://platform.openai.com/api-keys
 openai_api_key = ""
 openai_base_url = ""
 openai_model_name = ""
+
+# Anthropic Claude, called through the OpenAI-compatible endpoint.
+# API key: https://platform.claude.com/settings/keys
+anthropic_api_key = ""
+anthropic_base_url = ""
+anthropic_model_name = ""
 
 # Google Gemini
 # API key: https://aistudio.google.com/app/apikey
@@ -284,6 +343,10 @@ model_size = "large-v3"
 # "float16" or "int8_float16" for CUDA.
 device = "cpu"
 compute_type = "int8"
+# Optional prompt that biases Whisper's decoder toward specific vocabulary
+# (brand names, technical terms). Passed as initial_prompt to transcribe().
+# Leave empty to disable.
+# initial_prompt = ""
 
 # =============================================================================
 # Material Request Proxy / 素材请求代理
@@ -310,6 +373,22 @@ speech_region = ""
 # SiliconFlow TTS API key: https://siliconflow.cn/
 api_key = ""
 
+[minimax_tts]
+# API key: https://platform.minimax.io/user-center/basic-information/interface-key
+# Global endpoint: https://api.minimax.io/v1/t2a_v2
+# China endpoint: https://api.minimaxi.com/v1/t2a_v2
+# When api_key is empty, the MiniMax LLM key and its matching regional endpoint
+# are reused automatically. Set both fields only when TTS uses a separate key.
+api_key = ""
+base_url = ""
+model_id = "speech-2.8-hd"
+voice_id = "English_expressive_narrator"
+sample_rate = 32000
+bitrate = 128000
+audio_format = "mp3"
+channel = 1
+pitch = 0
+
 [elevenlabs]
 # API key: https://elevenlabs.io/app/settings/api-keys
 # Favorite voices in the ElevenLabs voice library are shown in the WebUI.
@@ -329,6 +408,43 @@ model_id = "chatterbox"
 # Voice names exposed by the configured Chatterbox server.
 voices = ["default-Female"]
 
+[fish_audio]
+# Fish Audio TTS service: https://fish.audio
+# API key: https://fish.audio/app/developers
+# You can also set the FISH_API_KEY environment variable.
+api_key = ""
+# Available models: "s2.1-pro-free", "s2.1-pro", "s2-pro"
+model = "s2.1-pro-free"
+
+# ── Voice selection ──────────────────────────────────────────────────────────
+# Built-in presets for clear female, male, and neutral default voices are
+# available out of the box.  To use additional public or cloned voices, add
+# entries below.  Each entry is either:
+#   "<reference_id>:<display_name>"   – a Fish Audio voice model ID with label
+#   "<reference_id>"                  – bare ID (used as both ID and label)
+#
+# Browse public voices at https://fish.audio and copy the model ID from the URL.
+# Example: voices = ["7f92f8afb8ec43bf81429cc1c9199cb1:Friendly Narrator"]
+voices = []
+
+# ── Model & Pricing Notice ───────────────────────────────────────────────────
+# The "s2.1-pro-free" model is provided under Fish Audio's developer terms and
+# is subject to Fair Use Policy, rate limits, and time-limited promotional
+# windows (e.g. through August 2026).  There is no SLA.  Please check
+# https://fish.audio/pricing for current availability and commercial terms.
+
+# =============================================================================
+# Canva Integration / Canva 集成
+# =============================================================================
+
+[canva]
+# Register an integration at https://www.canva.com/developers/ (Connect API,
+# OAuth2) and set its redirect URI to the value below (adjust host/port to
+# match listen_host/listen_port above if you changed them).
+client_id = ""
+client_secret = ""
+redirect_uri = "http://127.0.0.1:8080/api/v1/canva/callback"
+
 # =============================================================================
 # WebUI Preferences / WebUI 偏好
 # =============================================================================
@@ -337,14 +453,41 @@ voices = ["default-Female"]
 # Hide generation logs in the WebUI.
 hide_log = false
 
+# Open the task folder automatically after video generation completes.
+# 视频生成完成后是否自动打开任务目录；关闭后仍可在任务管理中手动打开。
+open_task_folder_on_completion = true
+
 # The WebUI writes the remaining preferences automatically. Uncomment values
 # below only when you want to define initial defaults manually.
 # language = "zh"
+# video_language = ""
+# paragraph_number = 1
+# video_script_prompt = ""
+# custom_system_prompt = ""
+# loomloom_candidate_count = 3
+# loomloom_script_duration_seconds = 60
+# loomloom_video_scene_count = 1
+# video_concat_mode = "random"       # "random" or "sequential"
+# video_transition_mode = "None"     # "None", "Shuffle", "FadeIn", etc.
+# video_aspect_pexels = "9:16"       # Stored separately for each video source.
+# video_clip_duration = 3
+# video_clip_speed = 1.0
+# video_count = 1
 # tts_server = "azure-tts-v1"
 # voice_name = ""
+# voice_volume = 1.0
+# voice_rate = 1.0
+# bgm_type = "random"
+# bgm_volume = 0.2
+# custom_bgm_file = ""
+# sonilo_bgm_prompt = ""
+# elevenlabs_music_prompt = ""
+# subtitle_enabled = true
 # font_name = "MicrosoftYaHeiBold.ttc"
 # font_size = 60
 # text_fore_color = "#FFFFFF"
+# stroke_color = "#000000"
+# stroke_width = 1.5
 # subtitle_position = "bottom" # "top", "center", "bottom", or "custom"
 # custom_position = 70.0       # Percentage from the top when using "custom"
 # subtitle_background_enabled = false
