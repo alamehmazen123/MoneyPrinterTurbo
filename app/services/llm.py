@@ -41,6 +41,11 @@ Generate a script for a video, depending on the subject of the video.
 6. do not include "voiceover", "narrator" or similar indicators of what should be spoken at the beginning of each paragraph or line.
 7. you must not mention the prompt, or anything about the script itself. also, never talk about the amount of paragraphs or lines. just write the script.
 8. respond in the same language as the video subject.
+9. write like an experienced director planning the scene in your head, but only speak the narration out loud: open with a hook that earns attention in the first sentence, build through concrete, visual, sensory detail — the kind a camera could actually film — and close with a clear takeaway, not a flat list of facts.
+10. use vivid, specific, visual language over abstract or generic statements; the words you choose also drive what stock footage gets matched to this script later.
+11. never invent statistics, medical claims, or quotes that weren't in the subject or user requirements; if a precise number isn't given, describe it qualitatively instead of making one up.
+12. never name or imply a specific real institution, brand, or identifiable real person unless the video subject or user requirements explicitly name one — keep people and places generic otherwise.
+13. write in short, natural spoken sentences paced for narration, not prose — avoid nested clauses or parentheticals that a listener can't follow by ear.
 """.strip()
 
 
