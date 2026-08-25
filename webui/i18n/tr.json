@@ -408,6 +408,11 @@
     "Apply Canva Guidelines": "Canva Yönergelerini Uygula (canva.md)",
     "Apply Canva Guidelines Help": "Bu projenin genel kurallarını (stok/YZ kişileri videonun gerçek bağlamına uygun seçmek, altyazıları okunaklı tutmak, izinsiz gerçek marka kullanımı yok) bu üretim için ek gereksinim olarak ekler.",
     "General Guidelines Note": "Aşağıdaki maddeler bu dosyanın kurallarının genel, kasıtlı olarak spesifik olmayan bir özetidir — projeye özgü ayrıntılar (kesin isimler, terminoloji veya stil değerleri) her videoya uygulanmasın diye kasıtlı olarak dışarıda bırakılmıştır. Altındaki tam dosya içeriği her zaman diskteki güncel hâli yansıtır.",
-    "Project Doc Unavailable": "{filename} okunamadı — dosya taşınmış veya silinmiş olabilir."
+    "Project Doc Unavailable": "{filename} okunamadı — dosya taşınmış veya silinmiş olabilir.",
+    "Canva + Local": "Canva + Yerel",
+    "Canva + Pexels": "Canva + Pexels",
+    "Canva + Pexels + Local": "Canva + Pexels + Yerel",
+    "Canva Source Help": "Bağlı Canva hesabınızdan görseller çeker (küçük resim çözünürlüğünde) ve bunları görsel materyal olarak kullanır — yerel görsel materyallerle aynı Ken-Burns tarzı işlem.",
+    "Canva Source Not Connected": "Bir Canva video kaynağı kullanmadan önce lütfen Canva hesabınızı bağlayın (Ayarlar > Canva)."
   }
 }

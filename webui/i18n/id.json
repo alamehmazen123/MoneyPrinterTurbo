@@ -408,6 +408,11 @@
     "Apply Canva Guidelines": "Terapkan Panduan Canva (canva.md)",
     "Apply Canva Guidelines Help": "Menambahkan aturan umum proyek ini (memilih orang stok/AI yang sesuai dengan konteks nyata video, menjaga keterbacaan teks, tanpa branding asli tanpa izin) sebagai persyaratan tambahan untuk pembuatan ini.",
     "General Guidelines Note": "Poin-poin di bawah ini adalah ringkasan umum yang sengaja tidak spesifik dari aturan file ini — detail khusus proyek (nama pasti, terminologi, atau nilai gaya) sengaja dihilangkan agar tidak diterapkan ke setiap video. Konten file lengkap di bawahnya selalu mencerminkan apa yang ada di disk saat ini.",
-    "Project Doc Unavailable": "Tidak dapat membaca {filename} — file mungkin telah dipindahkan atau dihapus."
+    "Project Doc Unavailable": "Tidak dapat membaca {filename} — file mungkin telah dipindahkan atau dihapus.",
+    "Canva + Local": "Canva + Lokal",
+    "Canva + Pexels": "Canva + Pexels",
+    "Canva + Pexels + Local": "Canva + Pexels + Lokal",
+    "Canva Source Help": "Mengambil gambar dari akun Canva yang terhubung (resolusi thumbnail) dan menggunakannya sebagai materi visual, dengan perlakuan gaya Ken-Burns yang sama seperti materi gambar lokal.",
+    "Canva Source Not Connected": "Hubungkan akun Canva Anda terlebih dahulu (Pengaturan > Canva) sebelum menggunakan sumber video Canva."
   }
 }

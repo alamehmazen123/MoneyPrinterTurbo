@@ -473,6 +473,11 @@
     "Apply Canva Guidelines": "应用 Canva 指南（canva.md）",
     "Apply Canva Guidelines Help": "将本项目通用的规范（素材/AI 人物形象应符合该视频的真实背景、保持字幕清晰易读、未经授权不使用真实品牌）作为附加要求加入本次生成。",
     "General Guidelines Note": "下方要点是该文件规则的通用、刻意不具体的概括——项目特有的细节（确切名称、术语或样式数值）被有意省略，以避免套用到每一个视频上。下方完整文件内容始终反映磁盘上的最新内容。",
-    "Project Doc Unavailable": "无法读取 {filename}——文件可能已被移动或删除。"
+    "Project Doc Unavailable": "无法读取 {filename}——文件可能已被移动或删除。",
+    "Canva + Local": "Canva + 本地",
+    "Canva + Pexels": "Canva + Pexels",
+    "Canva + Pexels + Local": "Canva + Pexels + 本地",
+    "Canva Source Help": "从你已连接的 Canva 账户获取图片（缩略图分辨率），并将其用作画面素材，采用与本地图片素材相同的 Ken-Burns 式处理。",
+    "Canva Source Not Connected": "使用 Canva 视频来源前，请先连接你的 Canva 账户（设置 > Canva）。"
   }
 }

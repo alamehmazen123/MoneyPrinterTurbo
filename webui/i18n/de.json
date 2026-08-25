@@ -408,6 +408,11 @@
     "Apply Canva Guidelines": "Canva-Richtlinien anwenden (canva.md)",
     "Apply Canva Guidelines Help": "Fügt die allgemeinen Hausregeln dieses Projekts (Stock-/KI-Personen passend zum realen Kontext des Videos besetzen, Untertitel gut lesbar halten, kein nicht autorisiertes echtes Branding) als zusätzliche Anforderungen für diese Generierung hinzu.",
     "General Guidelines Note": "Die Stichpunkte unten sind eine allgemeine, bewusst unspezifische Zusammenfassung der Regeln dieser Datei — projektspezifische Details (genaue Namen, Terminologie oder Stilwerte) werden absichtlich weggelassen, damit sie nicht auf jedes Video angewendet werden. Der vollständige Dateiinhalt darunter zeigt immer den aktuellen Stand auf der Festplatte.",
-    "Project Doc Unavailable": "{filename} konnte nicht gelesen werden — die Datei wurde möglicherweise verschoben oder gelöscht."
+    "Project Doc Unavailable": "{filename} konnte nicht gelesen werden — die Datei wurde möglicherweise verschoben oder gelöscht.",
+    "Canva + Local": "Canva + Lokal",
+    "Canva + Pexels": "Canva + Pexels",
+    "Canva + Pexels + Local": "Canva + Pexels + Lokal",
+    "Canva Source Help": "Ruft Bilder aus deinem verbundenen Canva-Konto ab (Vorschauauflösung) und verwendet sie als visuelles Material — dieselbe Ken-Burns-Behandlung wie bei lokalen Bildmaterialien.",
+    "Canva Source Not Connected": "Verbinde zuerst dein Canva-Konto (Einstellungen > Canva), bevor du eine Canva-Videoquelle verwendest."
   }
 }

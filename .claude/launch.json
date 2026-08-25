@@ -7,6 +7,12 @@
       "runtimeArgs": ["run", "webui/Main.py"],
       "port": 8501,
       "autoPort": true
+    },
+    {
+      "name": "api",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["main.py"],
+      "port": 8081
     }
   ]
 }

@@ -1687,5 +1687,115 @@ class TestWaveSpeedProvider(unittest.TestCase):
         self.assertEqual(result, ["/tmp/wavespeed-2.mp4"])
 
 
+class TestFetchCanvaImages(unittest.TestCase):
+    """fetch_canva_images() — the Canva video_source's material fetcher. Mocks
+    material.canva_service directly (its own interface, not requests) since canva.py's HTTP
+    behavior is already covered by its own tests."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp(prefix="mpt-canva-materials-")
+        self.addCleanup(
+            lambda: __import__("shutil").rmtree(self.temp_dir, ignore_errors=True)
+        )
+
+    def _image_item(self, asset_id, name="Logo"):
+        return {
+            "type": "image",
+            "image": {
+                "id": asset_id,
+                "name": name,
+                "thumbnail": {"url": f"https://canva.example/thumb/{asset_id}"},
+            },
+        }
+
+    def test_raises_when_not_connected(self):
+        with patch.object(material.canva_service, "is_connected", return_value=False):
+            with self.assertRaises(material.canva_service.CanvaNotConnectedError):
+                material.fetch_canva_images("task-1", count=3)
+
+    def test_downloads_up_to_count_images_and_saves_them_locally(self):
+        with (
+            patch.object(material.canva_service, "is_connected", return_value=True),
+            patch.object(material.utils, "storage_dir", return_value=self.temp_dir),
+            patch.object(
+                material.canva_service,
+                "list_folder_items",
+                return_value={
+                    "items": [self._image_item("a1"), self._image_item("a2"), self._image_item("a3")],
+                },
+            ),
+            patch.object(
+                material.canva_service, "download_thumbnail", return_value=b"fake-bytes"
+            ) as download,
+        ):
+            result = material.fetch_canva_images("task-1", count=2)
+
+        # count 起限流作用：即使一次列表返回了 3 张图片，也只下载并保存前 2 张。
+        self.assertEqual(len(result), 2)
+        self.assertEqual(download.call_count, 2)
+        for material_info in result:
+            self.assertEqual(material_info.provider, "canva")
+            self.assertTrue(os.path.isfile(os.path.join(self.temp_dir, material_info.url)))
+
+    def test_skips_images_that_fail_to_download_without_raising(self):
+        def _download_thumbnail(url):
+            if "bad" in url:
+                raise material.canva_service.CanvaError("boom")
+            return b"fake-bytes"
+
+        with (
+            patch.object(material.canva_service, "is_connected", return_value=True),
+            patch.object(material.utils, "storage_dir", return_value=self.temp_dir),
+            patch.object(
+                material.canva_service,
+                "list_folder_items",
+                return_value={
+                    "items": [
+                        {
+                            "type": "image",
+                            "image": {
+                                "id": "bad1",
+                                "name": "Bad",
+                                "thumbnail": {"url": "https://canva.example/thumb/bad1"},
+                            },
+                        },
+                        self._image_item("good1"),
+                    ],
+                },
+            ),
+            patch.object(
+                material.canva_service,
+                "download_thumbnail",
+                side_effect=_download_thumbnail,
+            ),
+        ):
+            result = material.fetch_canva_images("task-1", count=5)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].source_info["asset_id"], "good1")
+
+    def test_follows_continuation_token_until_count_is_met(self):
+        pages = [
+            {"items": [self._image_item("a1")], "continuation": "page-2"},
+            {"items": [self._image_item("a2")]},
+        ]
+
+        with (
+            patch.object(material.canva_service, "is_connected", return_value=True),
+            patch.object(material.utils, "storage_dir", return_value=self.temp_dir),
+            patch.object(
+                material.canva_service, "list_folder_items", side_effect=pages
+            ) as list_items,
+            patch.object(
+                material.canva_service, "download_thumbnail", return_value=b"fake-bytes"
+            ),
+        ):
+            result = material.fetch_canva_images("task-1", count=2)
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(list_items.call_count, 2)
+        self.assertEqual(list_items.call_args_list[1].kwargs["continuation"], "page-2")
+
+
 if __name__ == "__main__":
     unittest.main()

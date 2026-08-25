@@ -408,6 +408,11 @@
     "Apply Canva Guidelines": "Áp Dụng Hướng Dẫn Canva (canva.md)",
     "Apply Canva Guidelines Help": "Thêm các quy tắc chung của dự án này (chọn hình ảnh người từ kho ảnh/AI phù hợp với bối cảnh thực tế của video, giữ phụ đề dễ đọc, không sử dụng thương hiệu thật khi chưa được phép) làm yêu cầu bổ sung cho lần tạo này.",
     "General Guidelines Note": "Các gạch đầu dòng bên dưới là bản tóm tắt chung, cố tình không cụ thể về các quy tắc trong tệp này — các chi tiết riêng của dự án (tên chính xác, thuật ngữ hoặc giá trị kiểu dáng) được cố tình bỏ qua để không áp dụng cho mọi video. Toàn bộ nội dung tệp bên dưới luôn phản ánh nội dung hiện có trên đĩa.",
-    "Project Doc Unavailable": "Không thể đọc {filename} — tệp có thể đã bị di chuyển hoặc xóa."
+    "Project Doc Unavailable": "Không thể đọc {filename} — tệp có thể đã bị di chuyển hoặc xóa.",
+    "Canva + Local": "Canva + Cục Bộ",
+    "Canva + Pexels": "Canva + Pexels",
+    "Canva + Pexels + Local": "Canva + Pexels + Cục Bộ",
+    "Canva Source Help": "Lấy hình ảnh từ tài khoản Canva đã kết nối của bạn (độ phân giải hình thu nhỏ) và sử dụng chúng làm tư liệu hình ảnh, cùng kiểu xử lý Ken-Burns như tư liệu hình ảnh cục bộ.",
+    "Canva Source Not Connected": "Hãy kết nối tài khoản Canva của bạn trước (Cài đặt > Canva) trước khi dùng nguồn video Canva."
   }
 }

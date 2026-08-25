@@ -13,6 +13,7 @@ from moviepy.video.io.VideoFileClip import VideoFileClip
 from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect, VideoConcatMode
 from app.services import cache_manager, material_cache, task_artifacts
+from app.services import canva as canva_service
 from app.utils import utils
 
 # Thread-safe counter for API key rotation
@@ -1352,6 +1353,93 @@ def fetch_single_replacement_clip(
         source_record = {"provider": provider, "local_file": Path(saved_video_path).name}
 
     return {"local_path": saved_video_path, "source_record": source_record}
+
+
+def fetch_canva_images(task_id: str, count: int) -> List[MaterialInfo]:
+    """Pulls up to `count` images out of the connected Canva account's top-level folder and
+    saves them into storage/local_videos/ — the same directory "local" video_source materials
+    already live in — so the caller can hand the result straight to
+    video.preprocess_video() and get identical Ken-Burns-style image-to-clip treatment,
+    without a second image pipeline to maintain.
+
+    Thumbnail resolution only (see canva.py's module docstring: the Connect API doesn't expose
+    a full-resolution download for content-library assets) and images only — the API's folder
+    listing never returns video items at all.
+
+    Raises canva.CanvaError if Canva isn't connected/configured (the caller decides whether
+    that's fatal for the current video_source). Returns fewer than `count` items, never more,
+    if the account doesn't have enough images; never raises for an individual image that fails
+    to download — those are skipped and logged, matching this module's existing
+    "a failed search/download degrades, doesn't crash the task" philosophy.
+    """
+    if not canva_service.is_connected():
+        raise canva_service.CanvaNotConnectedError("Canva is not connected")
+
+    local_videos_dir = utils.storage_dir("local_videos", create=True)
+    materials: List[MaterialInfo] = []
+    seen_asset_ids: set[str] = set()
+    continuation: str | None = None
+
+    while len(materials) < count:
+        try:
+            page = canva_service.list_folder_items(
+                folder_id="root",
+                item_types=("image",),
+                limit=min(100, count * 2),
+                continuation=continuation,
+            )
+        except canva_service.CanvaError as exc:
+            logger.warning(f"failed to list Canva folder for materials: {exc}")
+            break
+
+        items = page.get("items") or []
+        if not items:
+            break
+
+        for item in items:
+            image = item.get("image")
+            if not isinstance(image, dict):
+                continue
+            asset_id = image.get("id")
+            thumbnail_url = (image.get("thumbnail") or {}).get("url")
+            if not asset_id or not thumbnail_url or asset_id in seen_asset_ids:
+                continue
+            seen_asset_ids.add(asset_id)
+
+            try:
+                image_bytes = canva_service.download_thumbnail(thumbnail_url)
+            except canva_service.CanvaError as exc:
+                logger.warning(
+                    f"skip Canva image material: asset_id={asset_id}, error={exc}"
+                )
+                continue
+
+            filename = f"canva-{asset_id}.png"
+            try:
+                with open(os.path.join(local_videos_dir, filename), "wb") as image_file:
+                    image_file.write(image_bytes)
+            except OSError as exc:
+                logger.warning(
+                    f"failed to save Canva image material: asset_id={asset_id}, error={exc}"
+                )
+                continue
+
+            materials.append(
+                MaterialInfo(
+                    provider="canva",
+                    url=filename,
+                    source_info={"asset_id": asset_id, "asset_name": image.get("name")},
+                )
+            )
+            if len(materials) >= count:
+                break
+
+        continuation = page.get("continuation")
+        if not continuation:
+            break
+
+    logger.info(f"fetched {len(materials)} Canva image materials: task_id={task_id}")
+    return materials
 
 
 def _download_videos_wavespeed_on_demand(

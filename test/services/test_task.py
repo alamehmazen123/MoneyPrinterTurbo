@@ -3310,5 +3310,204 @@ class TestGetVideoMaterialsCombined(unittest.TestCase):
         self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 10.0)
 
 
+class TestGetVideoMaterialsCanva(unittest.TestCase):
+    """get_video_materials()'s Canva-involving branches (canva / canva_and_local /
+    canva_and_pexels / canva_pexels_and_local), routed through _gather_layered_materials.
+    Mocks material.fetch_canva_images (Canva's own HTTP behavior is covered by
+    test_material.py's TestFetchCanvaImages), video.preprocess_video, the duration probe, and
+    material.download_videos — no real network/ffmpeg calls."""
+
+    def setUp(self):
+        self.task_id = "canva-materials-test"
+
+    def _params(self, video_source):
+        return VideoParams(
+            video_subject="test",
+            video_source=video_source,
+            video_aspect="9:16",
+            video_clip_duration=3,
+            video_count=1,
+        )
+
+    def _fake_materials(self, provider, paths_and_durations):
+        return [
+            MaterialInfo(provider=provider, url=path, duration=int(duration))
+            for path, duration in paths_and_durations
+        ]
+
+    def test_pure_canva_fails_fast_when_not_connected(self):
+        with (
+            patch.object(tm.canva_service, "is_connected", return_value=False),
+            patch.object(tm, "_mark_task_failed") as mark_failed,
+            patch.object(tm.material, "fetch_canva_images") as fetch_canva,
+        ):
+            result = tm.get_video_materials(
+                self.task_id, self._params("canva"), ["beach"], 10.0
+            )
+
+        self.assertIsNone(result)
+        mark_failed.assert_called_once()
+        self.assertEqual(mark_failed.call_args.args[1], "materials")
+        fetch_canva.assert_not_called()
+
+    def test_pure_canva_uses_only_canva_images(self):
+        canva_materials = self._fake_materials("canva", [("canva1.png", 0)])
+        preprocessed = self._fake_materials("canva", [("canva1-clip.mp4", 3.0)])
+        fake_clip = MagicMock()
+        fake_clip.duration = 3.0
+
+        with (
+            patch.object(tm.canva_service, "is_connected", return_value=True),
+            patch.object(
+                tm.material, "fetch_canva_images", return_value=canva_materials
+            ) as fetch_canva,
+            patch.object(tm.video, "preprocess_video", return_value=preprocessed),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(tm.material, "download_videos") as download_videos,
+        ):
+            result = tm.get_video_materials(
+                self.task_id, self._params("canva"), ["beach"], 10.0
+            )
+
+        self.assertEqual(result, ["canva1-clip.mp4"])
+        fetch_canva.assert_called_once()
+        download_videos.assert_not_called()
+
+    def test_canva_and_local_fills_remaining_budget_from_canva(self):
+        local_materials = self._fake_materials("local", [("local1.mp4", 4.0)])
+        canva_materials = self._fake_materials("canva", [("canva1.png", 0)])
+        canva_clip_materials = self._fake_materials("canva", [("canva1-clip.mp4", 6.0)])
+        fake_clip = MagicMock()
+
+        def _fake_preprocess(materials, clip_duration):
+            return canva_clip_materials if materials is canva_materials else local_materials
+
+        with (
+            patch.object(tm.video, "preprocess_video", side_effect=_fake_preprocess),
+            patch.object(tm.video, "_open_video_clip_quietly", return_value=fake_clip),
+            patch.object(tm.video, "close_clip"),
+            patch.object(
+                tm.material, "fetch_canva_images", return_value=canva_materials
+            ) as fetch_canva,
+        ):
+            # duration probe needs distinct values per call; patch _probe_local_materials_duration
+            # directly instead of juggling the shared fake_clip's .duration.
+            with patch.object(
+                tm, "_probe_local_materials_duration", side_effect=[4.0, 6.0]
+            ):
+                result = tm.get_video_materials(
+                    self.task_id,
+                    self._params("canva_and_local"),
+                    ["beach"],
+                    10.0,
+                )
+
+        self.assertEqual(result, ["local1.mp4", "canva1-clip.mp4"])
+        fetch_canva.assert_called_once()
+        # 10s budget - 4s already covered by local = 6s remaining requested from Canva,
+        # at 3s/clip -> 2 images requested.
+        self.assertEqual(fetch_canva.call_args.kwargs["count"], 2)
+
+    def test_canva_and_pexels_fills_remaining_budget_from_pexels(self):
+        canva_materials = self._fake_materials("canva", [("canva1.png", 0)])
+        canva_clip_materials = self._fake_materials("canva", [("canva1-clip.mp4", 3.0)])
+
+        with (
+            patch.object(
+                tm.material, "fetch_canva_images", return_value=canva_materials
+            ),
+            patch.object(tm.video, "preprocess_video", return_value=canva_clip_materials),
+            patch.object(tm, "_probe_local_materials_duration", return_value=3.0),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(
+                self.task_id,
+                self._params("canva_and_pexels"),
+                ["beach"],
+                10.0,
+            )
+
+        self.assertEqual(result, ["canva1-clip.mp4", "pexels1.mp4"])
+        # 10s budget - 3s covered by Canva = 7s remaining requested from Pexels.
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 7.0)
+
+    def test_canva_pexels_and_local_layers_all_three_sources(self):
+        local_materials = self._fake_materials("local", [("local1.mp4", 2.0)])
+        canva_materials = self._fake_materials("canva", [("canva1.png", 0)])
+        canva_clip_materials = self._fake_materials("canva", [("canva1-clip.mp4", 3.0)])
+
+        def _fake_preprocess(materials, clip_duration):
+            return canva_clip_materials if materials is canva_materials else local_materials
+
+        with (
+            patch.object(tm.video, "preprocess_video", side_effect=_fake_preprocess),
+            patch.object(
+                tm.material, "fetch_canva_images", return_value=canva_materials
+            ),
+            patch.object(
+                tm, "_probe_local_materials_duration", side_effect=[2.0, 3.0]
+            ),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(
+                self.task_id,
+                self._params("canva_pexels_and_local"),
+                ["beach"],
+                10.0,
+            )
+
+        self.assertEqual(result, ["local1.mp4", "canva1-clip.mp4", "pexels1.mp4"])
+        # 10s budget - 2s local - 3s canva = 5s remaining requested from Pexels.
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 5.0)
+
+    def test_fails_when_no_materials_found_from_any_layer(self):
+        with (
+            patch.object(tm.material, "fetch_canva_images", return_value=[]),
+            patch.object(tm.video, "preprocess_video", return_value=[]),
+            patch.object(tm.material, "download_videos", return_value=[]),
+            patch.object(tm, "_mark_task_failed") as mark_failed,
+        ):
+            result = tm.get_video_materials(
+                self.task_id,
+                self._params("canva_pexels_and_local"),
+                ["beach"],
+                10.0,
+            )
+
+        self.assertIsNone(result)
+        mark_failed.assert_called_once()
+        self.assertEqual(mark_failed.call_args.args[1], "materials")
+
+    def test_canva_layer_error_is_skipped_not_fatal_for_combo_sources(self):
+        """A combo source (unlike pure "canva") must not fail the whole task just because
+        Canva isn't connected — it degrades to whatever the other configured layer(s)
+        provide, same graceful-degradation philosophy as pexels_and_local not requiring
+        local materials."""
+        with (
+            patch.object(
+                tm.material,
+                "fetch_canva_images",
+                side_effect=tm.canva_service.CanvaNotConnectedError("not connected"),
+            ),
+            patch.object(
+                tm.material, "download_videos", return_value=["pexels1.mp4"]
+            ) as download_videos,
+        ):
+            result = tm.get_video_materials(
+                self.task_id,
+                self._params("canva_and_pexels"),
+                ["beach"],
+                10.0,
+            )
+
+        self.assertEqual(result, ["pexels1.mp4"])
+        self.assertEqual(download_videos.call_args.kwargs["audio_duration"], 10.0)
+
+
 if __name__ == "__main__":
     unittest.main()

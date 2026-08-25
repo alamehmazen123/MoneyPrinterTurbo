@@ -4114,6 +4114,10 @@ def _render_video_settings(panel, params):
                 (tr("Shengsuan Cloud AI Video"), "loomloom"),
                 (tr("Local file"), "local"),
                 (tr("Combine Pexels & Local"), "pexels_and_local"),
+                (tr("Canva"), "canva"),
+                (tr("Canva + Local"), "canva_and_local"),
+                (tr("Canva + Pexels"), "canva_and_pexels"),
+                (tr("Canva + Pexels + Local"), "canva_pexels_and_local"),
             ]
 
             saved_video_source_name = config.app.get("video_source", "pexels")
@@ -4132,7 +4136,24 @@ def _render_video_settings(panel, params):
             if params.video_source == "wavespeed":
                 st.caption(tr("WaveSpeed AI Video Help"))
 
-            if params.video_source in ("local", "pexels_and_local"):
+            canva_sources = (
+                "canva",
+                "canva_and_local",
+                "canva_and_pexels",
+                "canva_pexels_and_local",
+            )
+            if params.video_source in canva_sources:
+                if canva_service.is_connected():
+                    st.caption(tr("Canva Source Help"))
+                else:
+                    st.warning(tr("Canva Source Not Connected"))
+
+            if params.video_source in (
+                "local",
+                "pexels_and_local",
+                "canva_and_local",
+                "canva_pexels_and_local",
+            ):
                 if params.video_source == "pexels_and_local":
                     st.caption(tr("Combine Pexels & Local Help"))
                 # Streamlit 的文件类型校验对扩展名大小写敏感，这里同时放行大小写两种形式。
@@ -6238,16 +6259,34 @@ def _render_generation_controls(
             "loomloom",
             "local",
             "pexels_and_local",
+            "canva",
+            "canva_and_local",
+            "canva_and_pexels",
+            "canva_pexels_and_local",
         ]:
             _remove_active_generation_task(task_id)
             st.error(tr("Please Select a Valid Video Source"))
             st.stop()
 
-        if params.video_source in ("pexels", "pexels_and_local") and not config.app.get(
-            "pexels_api_keys", ""
-        ):
+        if params.video_source in (
+            "pexels",
+            "pexels_and_local",
+            "canva_and_pexels",
+            "canva_pexels_and_local",
+        ) and not config.app.get("pexels_api_keys", ""):
             _remove_active_generation_task(task_id)
             st.error(tr("Please Enter the Pexels API Key"))
+            st.stop()
+
+        if params.video_source == "canva" and not canva_service.is_connected():
+            # The combo sources (canva_and_local, canva_and_pexels,
+            # canva_pexels_and_local) deliberately do NOT block here — same
+            # graceful-degradation philosophy as "pexels_and_local" not requiring
+            # local materials: Canva just contributes nothing and the other
+            # configured source(s) fill the budget instead (see
+            # task.py's _gather_layered_materials).
+            _remove_active_generation_task(task_id)
+            st.error(tr("Canva Source Not Connected"))
             st.stop()
 
         if params.video_source == "pixabay" and not config.app.get(
@@ -6454,7 +6493,12 @@ def _render_generation_controls(
             # 将已上传并保存到本地的视频素材写入会话，供后续只改文案时直接复用。
             st.session_state["local_video_materials"] = persisted_local_materials
         elif (
-            params.video_source in ("local", "pexels_and_local")
+            params.video_source in (
+                "local",
+                "pexels_and_local",
+                "canva_and_local",
+                "canva_pexels_and_local",
+            )
             and st.session_state["local_video_materials"]
         ):
             # 当用户没有重新上传文件时，复用最近一次已经保存到磁盘的本地素材列表。
