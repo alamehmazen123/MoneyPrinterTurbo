@@ -401,6 +401,13 @@
     "Use This Image": "Bu Görseli Kullan",
     "Canva No Images Found": "Canva hesabınızda görsel bulunamadı.",
     "Canva Browse Failed": "Canva taranamadı: {error}",
-    "Open in Canva": "Canva'da Aç"
+    "Open in Canva": "Canva'da Aç",
+    "Project Guidelines": "Proje Yönergeleri",
+    "Apply Script Guidelines": "Senaryo Yönergelerini Uygula (script.md)",
+    "Apply Script Guidelines Help": "Bu projenin genel senaryo yazım ilkelerini (kanca/gelişme/sonuç, uydurma iddialar yok, izinsiz gerçek marka kullanımı yok) bu üretim için ek gereksinim olarak ekler. Bunlar zaten varsayılan sistem isteminin bir parçasıdır — bu, onları açıkça pekiştirir.",
+    "Apply Canva Guidelines": "Canva Yönergelerini Uygula (canva.md)",
+    "Apply Canva Guidelines Help": "Bu projenin genel kurallarını (stok/YZ kişileri videonun gerçek bağlamına uygun seçmek, altyazıları okunaklı tutmak, izinsiz gerçek marka kullanımı yok) bu üretim için ek gereksinim olarak ekler.",
+    "General Guidelines Note": "Aşağıdaki maddeler bu dosyanın kurallarının genel, kasıtlı olarak spesifik olmayan bir özetidir — projeye özgü ayrıntılar (kesin isimler, terminoloji veya stil değerleri) her videoya uygulanmasın diye kasıtlı olarak dışarıda bırakılmıştır. Altındaki tam dosya içeriği her zaman diskteki güncel hâli yansıtır.",
+    "Project Doc Unavailable": "{filename} okunamadı — dosya taşınmış veya silinmiş olabilir."
   }
 }

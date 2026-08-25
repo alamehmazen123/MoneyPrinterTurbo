@@ -466,6 +466,13 @@
     "Use This Image": "使用此图片",
     "Canva No Images Found": "在你的 Canva 账户中未找到图片。",
     "Canva Browse Failed": "浏览 Canva 失败：{error}",
-    "Open in Canva": "在 Canva 中打开"
+    "Open in Canva": "在 Canva 中打开",
+    "Project Guidelines": "项目指南",
+    "Apply Script Guidelines": "应用脚本指南（script.md）",
+    "Apply Script Guidelines Help": "将本项目通用的脚本写作原则（开场钩子/展开/收尾、不编造内容、未经授权不使用真实品牌）作为附加要求加入本次生成。这些原则已经包含在默认系统提示词中——此选项只是明确加强它们。",
+    "Apply Canva Guidelines": "应用 Canva 指南（canva.md）",
+    "Apply Canva Guidelines Help": "将本项目通用的规范（素材/AI 人物形象应符合该视频的真实背景、保持字幕清晰易读、未经授权不使用真实品牌）作为附加要求加入本次生成。",
+    "General Guidelines Note": "下方要点是该文件规则的通用、刻意不具体的概括——项目特有的细节（确切名称、术语或样式数值）被有意省略，以避免套用到每一个视频上。下方完整文件内容始终反映磁盘上的最新内容。",
+    "Project Doc Unavailable": "无法读取 {filename}——文件可能已被移动或删除。"
   }
 }

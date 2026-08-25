@@ -466,6 +466,13 @@
     "Use This Image": "Use This Image",
     "Canva No Images Found": "No images found in your Canva account.",
     "Canva Browse Failed": "Failed to browse Canva: {error}",
-    "Open in Canva": "Open in Canva"
+    "Open in Canva": "Open in Canva",
+    "Project Guidelines": "Project Guidelines",
+    "Apply Script Guidelines": "Apply Script Guidelines (script.md)",
+    "Apply Script Guidelines Help": "Adds this project's general script-writing principles (hook/build/payoff, no fabricated claims, no unauthorized real branding) as additional requirements for this generation. These are already part of the default system prompt — this reinforces them explicitly.",
+    "Apply Canva Guidelines": "Apply Canva Guidelines (canva.md)",
+    "Apply Canva Guidelines Help": "Adds this project's general house rules (cast stock/AI people to match the video's real context, keep captions legible, no unauthorized real branding) as additional requirements for this generation.",
+    "General Guidelines Note": "The bullet points below are a general, deliberately non-specific summary of this file's rules — project-specific details (exact names, terminology, or style values) are intentionally left out so they don't get applied to every video. The full file content beneath it always reflects what's currently on disk.",
+    "Project Doc Unavailable": "Couldn't read {filename} — the file may have been moved or deleted."
   }
 }

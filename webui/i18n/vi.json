@@ -401,6 +401,13 @@
     "Use This Image": "Dùng Ảnh Này",
     "Canva No Images Found": "Không tìm thấy hình ảnh nào trong tài khoản Canva của bạn.",
     "Canva Browse Failed": "Duyệt Canva thất bại: {error}",
-    "Open in Canva": "Mở trong Canva"
+    "Open in Canva": "Mở trong Canva",
+    "Project Guidelines": "Hướng Dẫn Dự Án",
+    "Apply Script Guidelines": "Áp Dụng Hướng Dẫn Kịch Bản (script.md)",
+    "Apply Script Guidelines Help": "Thêm các nguyên tắc viết kịch bản chung của dự án này (mở đầu hấp dẫn/phát triển/kết luận, không bịa đặt thông tin, không sử dụng thương hiệu thật khi chưa được phép) làm yêu cầu bổ sung cho lần tạo này. Những nguyên tắc này đã có sẵn trong prompt hệ thống mặc định — điều này chỉ củng cố chúng một cách rõ ràng.",
+    "Apply Canva Guidelines": "Áp Dụng Hướng Dẫn Canva (canva.md)",
+    "Apply Canva Guidelines Help": "Thêm các quy tắc chung của dự án này (chọn hình ảnh người từ kho ảnh/AI phù hợp với bối cảnh thực tế của video, giữ phụ đề dễ đọc, không sử dụng thương hiệu thật khi chưa được phép) làm yêu cầu bổ sung cho lần tạo này.",
+    "General Guidelines Note": "Các gạch đầu dòng bên dưới là bản tóm tắt chung, cố tình không cụ thể về các quy tắc trong tệp này — các chi tiết riêng của dự án (tên chính xác, thuật ngữ hoặc giá trị kiểu dáng) được cố tình bỏ qua để không áp dụng cho mọi video. Toàn bộ nội dung tệp bên dưới luôn phản ánh nội dung hiện có trên đĩa.",
+    "Project Doc Unavailable": "Không thể đọc {filename} — tệp có thể đã bị di chuyển hoặc xóa."
   }
 }

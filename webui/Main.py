@@ -131,6 +131,27 @@ LOCAL_MATERIAL_EXTENSIONS = {
     ".png",
 }
 CUSTOM_AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+# Deliberately generalized distillations of this project's own house-rule docs
+# (script.md, canva.md), for the "Project Guidelines" checkboxes in Advanced Script
+# Settings. Kept as fixed constants rather than parsed from the files: the source docs
+# carry project-specific specifics (an exact hospital name, a deliberately non-standard
+# Arabic medical term, exact caption pixel/color values) that should NOT get baked into
+# every video this dashboard generates — only the general, reusable principles should.
+# The full raw file content is still shown alongside (see _read_project_doc), and that
+# part always reflects the current file on disk.
+SCRIPT_MD_GENERAL_GUIDELINES = """
+- Open with a hook that earns attention in the first sentence; build through concrete, visual, sensory detail; close with a clear takeaway, not a flat list of facts.
+- Use vivid, specific, visual language over generic descriptions — avoid vague filler like "a nice room" or "a happy family."
+- Never fabricate statistics, medical claims, or quotes not present in the subject or requirements — describe qualitatively instead of inventing a number.
+- Never depict or imply a real, identifiable institution, brand, or person unless the subject or requirements explicitly name one.
+- Write in short, natural spoken sentences paced for narration, not prose.
+""".strip()
+CANVA_MD_GENERAL_GUIDELINES = """
+- When a video calls for stock or AI-generated imagery of people, cast them to plausibly match the real-world audience or context this specific video is for, rather than defaulting to generic international stock-photo demographics.
+- Keep on-screen captions legible: strong contrast against the footage (e.g. a background scrim) and enough margin that text never crowds the frame edge.
+- Never fabricate statistics, quotes, or factual/medical claims not present in the source material.
+- Only use a real, named institution, brand, or identifiable person if explicitly authorized for this specific video — default to generic otherwise.
+""".strip()
 _FINAL_VIDEO_PATTERN = re.compile(
     r"^final-(?P<index>\d+)\.(?P<extension>mp4|mov|mkv|webm)$",
     re.IGNORECASE,
@@ -3852,6 +3873,20 @@ def _render_loomloom_script_generation(params):
     _render_loomloom_candidates()
 
 
+def _read_project_doc(filename: str) -> str:
+    """Reads a project markdown doc fresh off disk on every call — deliberately no caching,
+    so edits made to the file show up on the very next rerun (Streamlit already reruns this
+    whole script on every interaction), matching the "must stay live" requirement for the
+    Project Guidelines panel."""
+    path = os.path.join(utils.root_dir(), filename)
+    try:
+        with open(path, "r", encoding="utf-8") as doc_file:
+            return doc_file.read()
+    except OSError as exc:
+        logger.warning(f"failed to read project doc: path={path}, error={exc}")
+        return tr("Project Doc Unavailable").format(filename=filename)
+
+
 def _render_script_settings(panel, params):
     """渲染文案设置并更新生成参数。"""
     with panel:
@@ -3926,6 +3961,48 @@ def _render_script_settings(panel, params):
                     _set_runtime_config(
                         "ui", "video_script_prompt", params.video_script_prompt
                     )
+
+                    st.write(tr("Project Guidelines"))
+                    apply_script_guidelines = st.checkbox(
+                        tr("Apply Script Guidelines"),
+                        key="apply_script_guidelines_checkbox",
+                        help=tr("Apply Script Guidelines Help"),
+                    )
+                    with st.expander("script.md"):
+                        st.caption(tr("General Guidelines Note"))
+                        st.markdown(SCRIPT_MD_GENERAL_GUIDELINES)
+                        st.divider()
+                        st.markdown(_read_project_doc("script.md"))
+
+                    apply_canva_guidelines = st.checkbox(
+                        tr("Apply Canva Guidelines"),
+                        key="apply_canva_guidelines_checkbox",
+                        help=tr("Apply Canva Guidelines Help"),
+                    )
+                    with st.expander("canva.md"):
+                        st.caption(tr("General Guidelines Note"))
+                        st.markdown(CANVA_MD_GENERAL_GUIDELINES)
+                        st.divider()
+                        st.markdown(_read_project_doc("canva.md"))
+
+                    # Applied to params only — the persisted "Custom Script Requirements"
+                    # text saved above stays exactly what the user typed, not a growing pile
+                    # of appended guideline text across sessions.
+                    guideline_blocks = [
+                        block
+                        for enabled, block in (
+                            (apply_script_guidelines, SCRIPT_MD_GENERAL_GUIDELINES),
+                            (apply_canva_guidelines, CANVA_MD_GENERAL_GUIDELINES),
+                        )
+                        if enabled
+                    ]
+                    if guideline_blocks:
+                        addendum = "\n\n".join(guideline_blocks)
+                        params.video_script_prompt = (
+                            f"{params.video_script_prompt}\n\n{addendum}"
+                            if params.video_script_prompt
+                            else addendum
+                        )
 
                     system_prompt = st.text_area(
                         tr("Custom System Prompt"),

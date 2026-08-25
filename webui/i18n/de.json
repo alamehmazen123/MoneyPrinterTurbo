@@ -401,6 +401,13 @@
     "Use This Image": "Dieses Bild verwenden",
     "Canva No Images Found": "Keine Bilder in deinem Canva-Konto gefunden.",
     "Canva Browse Failed": "Durchsuchen von Canva fehlgeschlagen: {error}",
-    "Open in Canva": "In Canva öffnen"
+    "Open in Canva": "In Canva öffnen",
+    "Project Guidelines": "Projektrichtlinien",
+    "Apply Script Guidelines": "Skript-Richtlinien anwenden (script.md)",
+    "Apply Script Guidelines Help": "Fügt die allgemeinen Grundsätze dieses Projekts für das Schreiben von Skripten (Hook/Aufbau/Pointe, keine erfundenen Behauptungen, kein nicht autorisiertes echtes Branding) als zusätzliche Anforderungen für diese Generierung hinzu. Diese sind bereits Teil des Standard-System-Prompts — dies verstärkt sie ausdrücklich.",
+    "Apply Canva Guidelines": "Canva-Richtlinien anwenden (canva.md)",
+    "Apply Canva Guidelines Help": "Fügt die allgemeinen Hausregeln dieses Projekts (Stock-/KI-Personen passend zum realen Kontext des Videos besetzen, Untertitel gut lesbar halten, kein nicht autorisiertes echtes Branding) als zusätzliche Anforderungen für diese Generierung hinzu.",
+    "General Guidelines Note": "Die Stichpunkte unten sind eine allgemeine, bewusst unspezifische Zusammenfassung der Regeln dieser Datei — projektspezifische Details (genaue Namen, Terminologie oder Stilwerte) werden absichtlich weggelassen, damit sie nicht auf jedes Video angewendet werden. Der vollständige Dateiinhalt darunter zeigt immer den aktuellen Stand auf der Festplatte.",
+    "Project Doc Unavailable": "{filename} konnte nicht gelesen werden — die Datei wurde möglicherweise verschoben oder gelöscht."
   }
 }

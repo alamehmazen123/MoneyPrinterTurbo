@@ -401,6 +401,13 @@
     "Use This Image": "Gunakan Gambar Ini",
     "Canva No Images Found": "Tidak ada gambar yang ditemukan di akun Canva Anda.",
     "Canva Browse Failed": "Gagal menelusuri Canva: {error}",
-    "Open in Canva": "Buka di Canva"
+    "Open in Canva": "Buka di Canva",
+    "Project Guidelines": "Panduan Proyek",
+    "Apply Script Guidelines": "Terapkan Panduan Skrip (script.md)",
+    "Apply Script Guidelines Help": "Menambahkan prinsip umum penulisan skrip proyek ini (hook/pengembangan/penutup, tanpa klaim rekaan, tanpa branding asli tanpa izin) sebagai persyaratan tambahan untuk pembuatan ini. Prinsip ini sudah menjadi bagian dari prompt sistem default — ini menegaskannya secara eksplisit.",
+    "Apply Canva Guidelines": "Terapkan Panduan Canva (canva.md)",
+    "Apply Canva Guidelines Help": "Menambahkan aturan umum proyek ini (memilih orang stok/AI yang sesuai dengan konteks nyata video, menjaga keterbacaan teks, tanpa branding asli tanpa izin) sebagai persyaratan tambahan untuk pembuatan ini.",
+    "General Guidelines Note": "Poin-poin di bawah ini adalah ringkasan umum yang sengaja tidak spesifik dari aturan file ini — detail khusus proyek (nama pasti, terminologi, atau nilai gaya) sengaja dihilangkan agar tidak diterapkan ke setiap video. Konten file lengkap di bawahnya selalu mencerminkan apa yang ada di disk saat ini.",
+    "Project Doc Unavailable": "Tidak dapat membaca {filename} — file mungkin telah dipindahkan atau dihapus."
   }
 }
