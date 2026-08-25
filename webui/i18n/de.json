@@ -384,6 +384,23 @@
     "WaveSpeed Billing Notice Without Script": "Jeder generierte Clip wird von WaveSpeed einzeln berechnet. Geben Sie das Videoskript ein oder generieren Sie es, um eine geschätzte Clip-Anzahl zu sehen. Die Generierung erfolgt Segment für Segment und stoppt, sobald genügend Material vorliegt.",
     "Confirm WaveSpeed Charge": "Ich verstehe, dass die WaveSpeed-Videogenerierung ein kostenpflichtiger Dienst ist",
     "Confirm WaveSpeed Charge Help": "Clips werden bedarfsgesteuert Segment für Segment generiert; die Generierung stoppt, sobald das Material die Sprecherdauer abdeckt. Die Gebühren berechnet WaveSpeed pro generiertem Clip.",
-    "Confirm WaveSpeed Charge Required": "Bitte bestätigen Sie die WaveSpeed-Generierungskosten, bevor Sie das Video erstellen."
+    "Confirm WaveSpeed Charge Required": "Bitte bestätigen Sie die WaveSpeed-Generierungskosten, bevor Sie das Video erstellen.",
+    "Canva": "Canva",
+    "Canva Client ID": "Canva-Client-ID",
+    "Canva Client Secret": "Canva-Client-Secret",
+    "Canva Redirect URI Help": "Registriere eine Integration auf canva.com/developers und setze die OAuth-Redirect-URI genau auf diesen Wert: {redirect_uri}",
+    "Canva Not Configured": "Gib oben eine Canva-Client-ID und ein Client-Secret ein, um dein Konto zu verbinden.",
+    "Connect to Canva": "Mit Canva verbinden",
+    "Canva Connected As": "Mit Canva verbunden als {name}",
+    "Disconnect Canva": "Canva trennen",
+    "Send to Canva": "An Canva senden",
+    "Sending to Canva": "Wird an Canva gesendet...",
+    "Canva Upload Complete": "In dein Canva-Konto hochgeladen",
+    "Canva Upload Failed": "Senden an Canva fehlgeschlagen: {error}",
+    "Import From Canva": "Aus Canva importieren",
+    "Use This Image": "Dieses Bild verwenden",
+    "Canva No Images Found": "Keine Bilder in deinem Canva-Konto gefunden.",
+    "Canva Browse Failed": "Durchsuchen von Canva fehlgeschlagen: {error}",
+    "Open in Canva": "In Canva öffnen"
   }
 }

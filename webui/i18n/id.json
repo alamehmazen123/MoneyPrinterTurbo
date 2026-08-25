@@ -384,6 +384,23 @@
     "Confirm WaveSpeed Charge Required": "Harap konfirmasi biaya pembuatan video WaveSpeed sebelum membuat video.",
     "Video Encoder": "Encoder Video",
     "Default Video Encoder": "Default (Direkomendasikan)",
-    "Video Encoder Help": "Opsi lanjutan. Default mengikuti kebijakan encoder stabil aplikasi, saat ini libx264. Jika encoder perangkat keras tidak tersedia, aplikasi otomatis kembali ke libx264."
+    "Video Encoder Help": "Opsi lanjutan. Default mengikuti kebijakan encoder stabil aplikasi, saat ini libx264. Jika encoder perangkat keras tidak tersedia, aplikasi otomatis kembali ke libx264.",
+    "Canva": "Canva",
+    "Canva Client ID": "ID Klien Canva",
+    "Canva Client Secret": "Rahasia Klien Canva",
+    "Canva Redirect URI Help": "Daftarkan integrasi di canva.com/developers dan atur URI pengalihan OAuth-nya persis ke nilai ini: {redirect_uri}",
+    "Canva Not Configured": "Masukkan ID Klien dan Rahasia Klien Canva di atas untuk menghubungkan akun Anda.",
+    "Connect to Canva": "Hubungkan ke Canva",
+    "Canva Connected As": "Terhubung ke Canva sebagai {name}",
+    "Disconnect Canva": "Putuskan Canva",
+    "Send to Canva": "Kirim ke Canva",
+    "Sending to Canva": "Mengirim ke Canva...",
+    "Canva Upload Complete": "Berhasil diunggah ke akun Canva Anda",
+    "Canva Upload Failed": "Gagal mengirim ke Canva: {error}",
+    "Import From Canva": "Impor dari Canva",
+    "Use This Image": "Gunakan Gambar Ini",
+    "Canva No Images Found": "Tidak ada gambar yang ditemukan di akun Canva Anda.",
+    "Canva Browse Failed": "Gagal menelusuri Canva: {error}",
+    "Open in Canva": "Buka di Canva"
   }
 }

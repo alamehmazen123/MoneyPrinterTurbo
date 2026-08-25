@@ -384,6 +384,23 @@
     "Confirm WaveSpeed Charge Required": "Lütfen videoyu oluşturmadan önce WaveSpeed üretim ücretini onaylayın.",
     "Video Encoder": "Video Kodlayıcı",
     "Default Video Encoder": "Varsayılan (Önerilen)",
-    "Video Encoder Help": "Gelişmiş seçenek. Varsayılan, uygulamanın kararlı kodlayıcı politikasını izler; şu anda libx264 kullanılır. Donanım kodlayıcı kullanılamıyorsa uygulama otomatik olarak libx264'e döner."
+    "Video Encoder Help": "Gelişmiş seçenek. Varsayılan, uygulamanın kararlı kodlayıcı politikasını izler; şu anda libx264 kullanılır. Donanım kodlayıcı kullanılamıyorsa uygulama otomatik olarak libx264'e döner.",
+    "Canva": "Canva",
+    "Canva Client ID": "Canva İstemci Kimliği",
+    "Canva Client Secret": "Canva İstemci Gizli Anahtarı",
+    "Canva Redirect URI Help": "canva.com/developers adresinde bir entegrasyon kaydedin ve OAuth yönlendirme URI'sini tam olarak şu değere ayarlayın: {redirect_uri}",
+    "Canva Not Configured": "Hesabınızı bağlamak için yukarıya bir Canva İstemci Kimliği ve Gizli Anahtarı girin.",
+    "Connect to Canva": "Canva'ya Bağlan",
+    "Canva Connected As": "{name} olarak Canva'ya bağlandı",
+    "Disconnect Canva": "Canva Bağlantısını Kes",
+    "Send to Canva": "Canva'ya Gönder",
+    "Sending to Canva": "Canva'ya gönderiliyor...",
+    "Canva Upload Complete": "Canva hesabınıza yüklendi",
+    "Canva Upload Failed": "Canva'ya gönderilemedi: {error}",
+    "Import From Canva": "Canva'dan İçe Aktar",
+    "Use This Image": "Bu Görseli Kullan",
+    "Canva No Images Found": "Canva hesabınızda görsel bulunamadı.",
+    "Canva Browse Failed": "Canva taranamadı: {error}",
+    "Open in Canva": "Canva'da Aç"
   }
 }

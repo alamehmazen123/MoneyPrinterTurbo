@@ -384,6 +384,23 @@
     "Confirm WaveSpeed Charge Required": "Por favor, confirma el coste de generación de WaveSpeed antes de generar el vídeo.",
     "Video Encoder": "Codificador de vídeo",
     "Default Video Encoder": "Predeterminado (recomendado)",
-    "Video Encoder Help": "Opción avanzada. Predeterminado sigue la política estable de la aplicación, actualmente libx264. Si un codificador de hardware no está disponible, la aplicación vuelve automáticamente a libx264."
+    "Video Encoder Help": "Opción avanzada. Predeterminado sigue la política estable de la aplicación, actualmente libx264. Si un codificador de hardware no está disponible, la aplicación vuelve automáticamente a libx264.",
+    "Canva": "Canva",
+    "Canva Client ID": "ID de cliente de Canva",
+    "Canva Client Secret": "Secreto de cliente de Canva",
+    "Canva Redirect URI Help": "Registra una integración en canva.com/developers y configura su URI de redirección OAuth exactamente con este valor: {redirect_uri}",
+    "Canva Not Configured": "Introduce un ID de cliente y un secreto de cliente de Canva arriba para conectar tu cuenta.",
+    "Connect to Canva": "Conectar con Canva",
+    "Canva Connected As": "Conectado a Canva como {name}",
+    "Disconnect Canva": "Desconectar Canva",
+    "Send to Canva": "Enviar a Canva",
+    "Sending to Canva": "Enviando a Canva...",
+    "Canva Upload Complete": "Subido a tu cuenta de Canva",
+    "Canva Upload Failed": "Error al enviar a Canva: {error}",
+    "Import From Canva": "Importar desde Canva",
+    "Use This Image": "Usar esta imagen",
+    "Canva No Images Found": "No se encontraron imágenes en tu cuenta de Canva.",
+    "Canva Browse Failed": "Error al explorar Canva: {error}",
+    "Open in Canva": "Abrir en Canva"
   }
 }

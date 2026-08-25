@@ -449,6 +449,23 @@
     "Resume LoomLoom Status Check": "继续查询状态",
     "Stop Tracking LoomLoom Run": "停止跟踪",
     "Stop Tracking LoomLoom Run Help": "只停止本地状态查询，不会取消胜算云中可能仍在执行的付费任务。",
-    "llm_provider_tips.litellm": "##### LiteLLM 配置说明\n- **API Key**: 无需在此处填写；请通过环境变量配置目标 Provider 的密钥\n- **Base Url**: 无需填写\n- **Model Name**: 默认 `{default_model}`；使用 `provider/model` 格式，[查看 Provider 列表](https://docs.litellm.ai/docs/providers)"
+    "llm_provider_tips.litellm": "##### LiteLLM 配置说明\n- **API Key**: 无需在此处填写；请通过环境变量配置目标 Provider 的密钥\n- **Base Url**: 无需填写\n- **Model Name**: 默认 `{default_model}`；使用 `provider/model` 格式，[查看 Provider 列表](https://docs.litellm.ai/docs/providers)",
+    "Canva": "Canva",
+    "Canva Client ID": "Canva 客户端 ID",
+    "Canva Client Secret": "Canva 客户端密钥",
+    "Canva Redirect URI Help": "在 canva.com/developers 注册一个集成，并将其 OAuth 重定向 URI 设置为以下值：{redirect_uri}",
+    "Canva Not Configured": "请在上方填写 Canva 客户端 ID 和客户端密钥以连接账户。",
+    "Connect to Canva": "连接 Canva",
+    "Canva Connected As": "已连接到 Canva，账户：{name}",
+    "Disconnect Canva": "断开 Canva 连接",
+    "Send to Canva": "发送到 Canva",
+    "Sending to Canva": "正在发送到 Canva...",
+    "Canva Upload Complete": "已上传到你的 Canva 账户",
+    "Canva Upload Failed": "发送到 Canva 失败：{error}",
+    "Import From Canva": "从 Canva 导入",
+    "Use This Image": "使用此图片",
+    "Canva No Images Found": "在你的 Canva 账户中未找到图片。",
+    "Canva Browse Failed": "浏览 Canva 失败：{error}",
+    "Open in Canva": "在 Canva 中打开"
   }
 }

@@ -384,6 +384,23 @@
     "History Reorder Clip": "Clip spostata: {search_term}",
     "History Batch Edit": "Modifica in blocco: {replaced} clip sostituite, {edited} righe di sottotitoli corrette",
     "Combine Pexels & Local": "Combina Pexels e Locale",
-    "Combine Pexels & Local Help": "Utilizza prima il tuo filmato caricato, poi riempie la lunghezza rimanente con filmati stock di Pexels."
+    "Combine Pexels & Local Help": "Utilizza prima il tuo filmato caricato, poi riempie la lunghezza rimanente con filmati stock di Pexels.",
+    "Canva": "Canva",
+    "Canva Client ID": "ID Client Canva",
+    "Canva Client Secret": "Client Secret Canva",
+    "Canva Redirect URI Help": "Registra un'integrazione su canva.com/developers e imposta il suo URI di reindirizzamento OAuth esattamente su questo valore: {redirect_uri}",
+    "Canva Not Configured": "Inserisci sopra un ID Client e un Client Secret di Canva per collegare il tuo account.",
+    "Connect to Canva": "Connetti a Canva",
+    "Canva Connected As": "Connesso a Canva come {name}",
+    "Disconnect Canva": "Disconnetti Canva",
+    "Send to Canva": "Invia a Canva",
+    "Sending to Canva": "Invio a Canva in corso...",
+    "Canva Upload Complete": "Caricato sul tuo account Canva",
+    "Canva Upload Failed": "Invio a Canva non riuscito: {error}",
+    "Import From Canva": "Importa da Canva",
+    "Use This Image": "Usa Questa Immagine",
+    "Canva No Images Found": "Nessuna immagine trovata nel tuo account Canva.",
+    "Canva Browse Failed": "Esplorazione di Canva non riuscita: {error}",
+    "Open in Canva": "Apri in Canva"
   }
 }

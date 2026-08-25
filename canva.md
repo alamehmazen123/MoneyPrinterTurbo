@@ -1,5 +1,13 @@
 # How we make Sahel Hospital videos
 
+> **Not the same thing as the app's Canva tab.** Everything below is a manual runbook for
+> Claude driving the Canva MCP connector directly in a coding session — no relation to
+> MoneyPrinterTurbo's own code. Separately, the WebUI now has a real Canva integration
+> (Settings → Canva tab): connect an account via OAuth, pull a brand image in as a logo
+> overlay, and push a finished render to Canva as a content-library asset — usable by anyone
+> running the app, no Claude session required. See `app/services/canva.py` for that one. The
+> two don't share state or credentials.
+
 Two different production paths, for two different jobs. Pick the right one before starting.
 
 | | Quick branded clip | Full narrated cinematic video |
@@ -116,6 +124,7 @@ These cost real time to debug once — don't re-discover them:
 
 - **Colons in filter-graph option values** (e.g. `model=C:/path/...` inside `-af "whisper=model=..."` or `-vf "subtitles=...:fontsdir=..."`) break ffmpeg's filter parser. Fix: `cd` into the relevant working directory first and use **relative paths** in the filter string — avoids the colon entirely and is far less fragile than trying to escape it.
 - **Git Bash silently rewrites path-like arguments** before native `.exe` tools ever see them, which can mangle a Windows path passed as a plain (non-filter) argument. If you need to disable that (`MSYS2_ARG_CONV_EXCL="*"` and `MSYS_NO_PATHCONV=1`), do it for the *whole* command — every path argument then needs to be a real Windows-style path (`C:/Users/...`), including the plain `-i input` argument, or that one will fail to be found instead.
+- **Mixed frame rates silently truncate duration on concat.** `ffmpeg -f lavfi -i "color=..."` (used for plain solid-color/stat-card segments) defaults to **25fps**, while the `zoompan` photo segments in this pipeline are built at 30fps. Concatenating a mix of the two — even though each segment reports its own correct duration individually — comes out shorter than the sum of the parts (lost ~5s across 5 stat cards in one build). Fix: force every segment to the same fps at generation time (add `:rate=30` to the lavfi `color` source, matching the `fps=30` already in the photo-segment filter chain) before concatenating. Verify with `ffprobe -show_entries stream=r_frame_rate,nb_frames` on a couple of segments if a concatenated video's duration doesn't match your arithmetic — don't assume the math is wrong before checking this.
 
 ---
 

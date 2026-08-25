@@ -384,6 +384,23 @@
     "Confirm WaveSpeed Charge Required": "Vui lòng xác nhận chi phí tạo video WaveSpeed trước khi tạo video.",
     "Video Encoder": "Bộ Mã Hóa Video",
     "Default Video Encoder": "Mặc định (Khuyên dùng)",
-    "Video Encoder Help": "Tùy chọn nâng cao. Mặc định tuân theo chính sách mã hóa ổn định của ứng dụng, hiện là libx264. Nếu bộ mã hóa phần cứng không khả dụng, ứng dụng tự động chuyển về libx264."
+    "Video Encoder Help": "Tùy chọn nâng cao. Mặc định tuân theo chính sách mã hóa ổn định của ứng dụng, hiện là libx264. Nếu bộ mã hóa phần cứng không khả dụng, ứng dụng tự động chuyển về libx264.",
+    "Canva": "Canva",
+    "Canva Client ID": "Client ID Canva",
+    "Canva Client Secret": "Client Secret Canva",
+    "Canva Redirect URI Help": "Đăng ký một tích hợp tại canva.com/developers và đặt OAuth redirect URI đúng bằng giá trị này: {redirect_uri}",
+    "Canva Not Configured": "Nhập Client ID và Client Secret của Canva ở trên để kết nối tài khoản của bạn.",
+    "Connect to Canva": "Kết nối với Canva",
+    "Canva Connected As": "Đã kết nối với Canva với tên {name}",
+    "Disconnect Canva": "Ngắt kết nối Canva",
+    "Send to Canva": "Gửi đến Canva",
+    "Sending to Canva": "Đang gửi đến Canva...",
+    "Canva Upload Complete": "Đã tải lên tài khoản Canva của bạn",
+    "Canva Upload Failed": "Gửi đến Canva thất bại: {error}",
+    "Import From Canva": "Nhập từ Canva",
+    "Use This Image": "Dùng Ảnh Này",
+    "Canva No Images Found": "Không tìm thấy hình ảnh nào trong tài khoản Canva của bạn.",
+    "Canva Browse Failed": "Duyệt Canva thất bại: {error}",
+    "Open in Canva": "Mở trong Canva"
   }
 }

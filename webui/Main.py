@@ -1,5 +1,6 @@
 import hashlib
 import html
+import io
 import json
 import math
 import mimetypes
@@ -44,6 +45,7 @@ from app.models.schema import (
     VideoTransitionMode,
 )
 from app.services import bgm as bgm_service
+from app.services import canva as canva_service
 from app.services import (
     cache_manager,
     llm,
@@ -142,6 +144,7 @@ _RUNTIME_CONFIG_SECTIONS = {
     "minimax_tts": config.minimax_tts,
     "siliconflow": config.siliconflow,
     "fish_audio": config.fish_audio,
+    "canva": config.canva,
     "ui": config.ui,
 }
 # 设置预设与密钥备份使用各自的文件标识。导入时先校验 schema 和版本，
@@ -1733,6 +1736,34 @@ def _render_generation_task_snapshot(task_id, task):
                         on_click="ignore",
                         use_container_width=True,
                     )
+
+                if canva_service.is_connected():
+                    canva_asset_key = f"canva_uploaded_asset_{task_id}_{i}"
+                    uploaded_asset = st.session_state.get(canva_asset_key)
+                    if uploaded_asset:
+                        st.success(tr("Canva Upload Complete"))
+                        st.link_button(
+                            tr("Open in Canva"),
+                            "https://www.canva.com/your-apps/uploads",
+                            use_container_width=True,
+                        )
+                    elif st.button(
+                        tr("Send to Canva"),
+                        key=f"send_to_canva_button_{task_id}_{i}",
+                        icon=":material/upload:",
+                        use_container_width=True,
+                    ):
+                        with st.spinner(tr("Sending to Canva")):
+                            try:
+                                asset = canva_service.upload_asset(
+                                    url, name=download_name
+                                )
+                            except canva_service.CanvaError as exc:
+                                logger.warning(f"Canva upload failed: {exc}")
+                                st.error(tr("Canva Upload Failed").format(error=str(exc)))
+                            else:
+                                st.session_state[canva_asset_key] = asset
+                                st.rerun(scope="fragment")
     except Exception as exc:
         logger.exception(
             f"failed to render generated video preview: task_id={task_id}, "
@@ -2794,6 +2825,78 @@ def _render_key_backup_settings(panel):
         st.rerun(scope="app")
 
 
+def _render_canva_settings(panel):
+    """Renders the Canva Connect API integration: credentials, connect/disconnect, and
+    connected-account status. Browsing/uploading live closer to where they're used (the Logo
+    Overlay panel for pulling a brand image, the completed-video panel for pushing a render) —
+    this tab is just account setup."""
+    with panel:
+        client_id_value = st.text_input(
+            tr("Canva Client ID"),
+            value=str(config.canva.get("client_id", "") or ""),
+            key="canva_client_id_input",
+        ).strip()
+        _set_runtime_config("canva", "client_id", client_id_value)
+
+        client_secret_value = st.text_input(
+            tr("Canva Client Secret"),
+            value=str(config.canva.get("client_secret", "") or ""),
+            type="password",
+            key="canva_client_secret_input",
+        ).strip()
+        _set_runtime_config("canva", "client_secret", client_secret_value)
+
+        redirect_uri = canva_service.redirect_uri()
+        st.caption(tr("Canva Redirect URI Help").format(redirect_uri=redirect_uri))
+        st.code(redirect_uri, language="text")
+
+        if not canva_service.is_configured():
+            st.info(tr("Canva Not Configured"))
+            return
+
+        if canva_service.is_connected():
+            status_col, disconnect_col = st.columns([3, 1])
+            profile = st.session_state.get("canva_connected_profile")
+            with status_col:
+                st.success(
+                    tr("Canva Connected As").format(
+                        name=(profile or {}).get("display_name")
+                        or (profile or {}).get("user_id")
+                        or "..."
+                    )
+                )
+            if disconnect_col.button(
+                tr("Disconnect Canva"),
+                key="canva_disconnect_button",
+                use_container_width=True,
+            ):
+                canva_service.disconnect()
+                st.session_state.pop("canva_connected_profile", None)
+                st.rerun(scope="fragment")
+
+            if profile is None:
+                try:
+                    st.session_state["canva_connected_profile"] = (
+                        canva_service.get_connected_profile()
+                    )
+                except canva_service.CanvaError as exc:
+                    logger.warning(f"failed to load connected Canva profile: {exc}")
+                st.rerun(scope="fragment")
+            return
+
+        try:
+            authorize_url = canva_service.build_authorize_url()
+        except canva_service.CanvaError as exc:
+            st.error(str(exc))
+            return
+        st.link_button(
+            tr("Connect to Canva"),
+            authorize_url,
+            use_container_width=True,
+            icon=":material/link:",
+        )
+
+
 # -----------------------------------------------------------------------------
 # 设置与提示词弹窗
 # -----------------------------------------------------------------------------
@@ -2818,6 +2921,7 @@ def _render_settings_dialog():
             right_config_panel,
             key_backup_panel,
             cache_config_panel,
+            canva_config_panel,
             left_config_panel,
         ) = st.tabs(
             [
@@ -2825,6 +2929,7 @@ def _render_settings_dialog():
                 tr("Material API Tab"),
                 tr("Key Backup Tab"),
                 tr("Cache Management Tab"),
+                tr("Canva"),
                 tr("Interface Settings Tab"),
             ]
         )
@@ -2841,6 +2946,7 @@ def _render_settings_dialog():
         _render_cache_management_settings(cache_config_panel)
         # 密钥恢复会写回配置并清除密码控件状态，必须在下面渲染这些控件之前执行。
         _render_key_backup_settings(key_backup_panel)
+        _render_canva_settings(canva_config_panel)
 
         # 中间面板 - LLM 设置
 
@@ -4218,6 +4324,44 @@ def _render_logo_settings(params):
         # 避免界面允许选择、提交时才被服务端拒绝。
         max_upload_size=logo_service.MAX_LOGO_UPLOAD_BYTES // (1024 * 1024),
     )
+
+    if params.logo_enabled and canva_service.is_connected():
+        with st.expander(tr("Import From Canva")):
+            try:
+                folder_items = canva_service.list_folder_items(
+                    item_types=("image",), limit=12
+                )
+            except canva_service.CanvaError as exc:
+                st.error(tr("Canva Browse Failed").format(error=str(exc)))
+            else:
+                # Only images ever come back from this endpoint (see canva.py's module
+                # docstring) — exactly what a logo overlay needs, so no type filtering here.
+                images = [
+                    item["image"]
+                    for item in folder_items.get("items", [])
+                    if isinstance(item.get("image"), dict)
+                ]
+                if not images:
+                    st.caption(tr("Canva No Images Found"))
+                for index, image in enumerate(images):
+                    thumbnail_url = (image.get("thumbnail") or {}).get("url")
+                    if not thumbnail_url:
+                        continue
+                    thumbnail_col, use_col = st.columns([1, 2], vertical_alignment="center")
+                    thumbnail_col.image(thumbnail_url, width=80)
+                    if use_col.button(
+                        tr("Use This Image"),
+                        key=f"canva_use_logo_image_{index}",
+                        use_container_width=True,
+                    ):
+                        try:
+                            image_bytes = canva_service.download_thumbnail(thumbnail_url)
+                        except canva_service.CanvaError as exc:
+                            st.error(tr("Canva Browse Failed").format(error=str(exc)))
+                        else:
+                            canva_logo_buffer = io.BytesIO(image_bytes)
+                            canva_logo_buffer.name = f"{image.get('name') or 'canva-logo'}.png"
+                            uploaded_logo_file = canva_logo_buffer
 
     if params.logo_enabled and uploaded_logo_file is not None:
         try:
