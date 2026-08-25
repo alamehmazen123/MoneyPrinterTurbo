@@ -1177,6 +1177,11 @@ class TestVideoService(unittest.TestCase):
         """
         font_size = 60
         font_path = os.path.join(utils.font_dir(), "MicrosoftYaHeiBold.ttc")
+        if not os.path.isfile(font_path):
+            # This fork ships only resource/fonts/tahoma(.bd).ttf for Arabic
+            # narration and deliberately drops the large CJK font files upstream
+            # ships (dozens to 50+MB each).
+            self.skipTest("font not bundled in this fork: MicrosoftYaHeiBold.ttc")
         text = "SAFE TEXT\nMORE SAFE"
         font = vd.ImageFont.truetype(font_path, font_size)
 
@@ -1298,6 +1303,13 @@ class TestVideoService(unittest.TestCase):
         for language, font_name, text in cases:
             font_path = os.path.join(utils.font_dir(), font_name)
             with self.subTest(language=language, font=font_name):
+                if not os.path.isfile(font_path):
+                    # This fork ships only resource/fonts/tahoma(.bd).ttf for Arabic
+                    # narration and deliberately drops the large multilingual/CJK
+                    # font files upstream ships (dozens to 50+MB each). Skip rather
+                    # than reintroduce that binary bloat just to cover scripts this
+                    # fork doesn't render.
+                    self.skipTest(f"font not bundled in this fork: {font_name}")
                 self.assertTrue(vd.subtitle_font_supports_text(font_path, text))
                 wrapped_text, text_height = vd.wrap_text(
                     text=text,

@@ -1480,13 +1480,6 @@ def _render_top_bar():
 support_locales = [
     "ar-SA",
     "en-US",
-    "es-ES",
-    "fr-FR",
-    "it-IT",
-    "ru-RU",
-    "vi-VN",
-    "th-TH",
-    "tr-TR",
 ]
 
 
