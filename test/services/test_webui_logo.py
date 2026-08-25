@@ -3,12 +3,15 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from PIL import Image
+
+from app.services import canva as canva_service
 
 
 ROOT_DIR = Path(__file__).parent.parent.parent
@@ -24,6 +27,17 @@ def _valid_png_bytes() -> bytes:
 
 
 class TestWebuiLogoOverlay(unittest.TestCase):
+    """These tests exercise the Logo Overlay panel specifically, and must stay hermetic
+    regardless of whether *this machine* happens to have a real Canva account connected
+    (_render_logo_settings shows an "Import From Canva" picker when connected — see
+    test_webui_canva_video_source.py for that behavior) — otherwise a developer who has
+    connected Canva locally would see extra images and unrelated network calls here."""
+
+    def setUp(self):
+        patcher = patch.object(canva_service, "is_connected", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @staticmethod
     def _translation(locale, key):
         locale_data = json.loads((I18N_DIR / f"{locale}.json").read_text(encoding="utf-8"))

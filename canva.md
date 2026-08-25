@@ -81,7 +81,9 @@ ffmpeg -f concat -safe 0 -i concat_list.txt -c copy silent_concat.mp4
 ### 6. Burn captions with an ASS file, not drawtext
 `drawtext` does not shape/reorder Arabic correctly. Use libass via the `subtitles` filter with a `.ass` file — it handles RTL shaping properly given the ffmpeg build above.
 
-**Current house style for these captions** (as of 2026-08-24): Tahoma, **bold**, size **64**, **yellow** (`&H0000DDFF`), dark semi-transparent scrim box (`BorderStyle=3`), bottom-centered. Update the `Style:` line in the `.ass` if this changes again — don't re-derive it from scratch.
+**Current house style for these captions** (as of 2026-08-25): Tahoma, **bold**, size **64**, **yellow** (`&H0000DDFF`), dark semi-transparent scrim box (`BorderStyle=3`), bottom-centered, **`MarginV=260`** (raised from an original 170 after user feedback that the first version sat too low on screen). Update the `Style:` line in the `.ass` if this changes again — don't re-derive it from scratch.
+
+**Terminology note — cataract in Arabic:** the user has directed that these videos say **المياه الزرقاء** for cataract. Standard Arabic ophthalmology usage is the reverse — المياه البيضاء ("white water") is cataract, المياه الزرقاء ("blue water") is normally glaucoma. This was flagged to the user directly and they confirmed المياه الزرقاء anyway (2026-08-25) — so it's a deliberate, informed choice for this project, not an error to "fix" back. Keep using المياه الزرقاء for cataract content here unless the user says otherwise.
 
 **Font gotcha:** not every font renders Arabic correctly through this pipeline — an early attempt with "Dubai" (Microsoft's Arabic-optimized font) produced missing-glyph boxes mid-word. Tahoma is confirmed reliable. If you change fonts, render a test frame and actually look at it before committing to the full burn.
 

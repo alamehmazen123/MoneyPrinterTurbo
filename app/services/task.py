@@ -17,6 +17,7 @@ from app.config import config
 from app.models import const
 from app.models.schema import VideoAspect, VideoConcatMode, VideoParams
 from app.services import bgm as bgm_service
+from app.services import canva as canva_service
 from app.services import (
     elevenlabs_music,
     llm,
@@ -25,6 +26,7 @@ from app.services import (
     sonilo,
     subtitle,
     task_artifacts,
+    telegram_bot,
     twelvelabs,
     video,
     voice,
@@ -684,6 +686,93 @@ def _probe_local_materials_duration(local_paths: list[str]) -> float:
     return total
 
 
+def _gather_layered_materials(
+    task_id,
+    params,
+    video_terms,
+    audio_duration,
+    layers: tuple[str, ...],
+) -> list[str]:
+    """Fills the total material-duration budget by walking `layers` in order, each
+    contributing footage until the budget is met — the same "collect what's already vetted,
+    then fill the remainder from stock search" shape as the "pexels_and_local" source,
+    generalized to the Canva-involving combinations (canva / canva_and_local /
+    canva_and_pexels / canva_pexels_and_local). Supported layer names: "local", "canva",
+    "pexels". Canva only ever supplies images (see material.fetch_canva_images) — they go
+    through the same video.preprocess_video() Ken-Burns treatment "local" image materials
+    already get, so no separate image pipeline is needed here.
+
+    A layer that fails outright (e.g. Canva not connected) is skipped with a warning rather
+    than failing the task — the remaining layers still get a chance to fill the budget; the
+    caller decides whether an empty final result is fatal.
+    """
+    total_budget = audio_duration * params.video_count
+    collected_paths: list[str] = []
+    collected_duration = 0.0
+
+    for layer in layers:
+        remaining_budget = total_budget - collected_duration
+        if remaining_budget <= 0:
+            break
+
+        if layer == "local":
+            preprocessed = video.preprocess_video(
+                materials=params.video_materials,
+                clip_duration=params.video_clip_duration,
+            )
+            layer_paths = [material_info.url for material_info in preprocessed]
+            layer_duration = _probe_local_materials_duration(layer_paths)
+        elif layer == "canva":
+            image_count = max(
+                1, math.ceil(remaining_budget / max(1, params.video_clip_duration))
+            )
+            try:
+                canva_materials = material.fetch_canva_images(
+                    task_id, count=image_count
+                )
+            except canva_service.CanvaError as exc:
+                logger.warning(f"skipping Canva material layer: {exc}")
+                canva_materials = []
+            preprocessed = video.preprocess_video(
+                materials=canva_materials, clip_duration=params.video_clip_duration
+            )
+            layer_paths = [material_info.url for material_info in preprocessed]
+            layer_duration = _probe_local_materials_duration(layer_paths)
+        elif layer == "pexels":
+            layer_paths = (
+                material.download_videos(
+                    task_id=task_id,
+                    search_terms=video_terms,
+                    source="pexels",
+                    video_aspect=params.video_aspect,
+                    video_concat_mode=(
+                        VideoConcatMode.sequential
+                        if params.match_materials_to_script
+                        else params.video_concat_mode
+                    ),
+                    audio_duration=remaining_budget,
+                    max_clip_duration=params.video_clip_duration,
+                    match_script_order=params.match_materials_to_script,
+                )
+                or []
+            )
+            # download_videos() already stops once it has covered remaining_budget, so its
+            # actual contribution is capped by construction — no separate probe needed.
+            layer_duration = remaining_budget if layer_paths else 0.0
+        else:
+            continue
+
+        if layer_paths:
+            logger.info(
+                f"\n\n## {layer} materials covered {layer_duration:.1f}s "
+                f"of {total_budget:.1f}s needed"
+            )
+            collected_paths.extend(layer_paths)
+            collected_duration += layer_duration
+
+    return collected_paths
+
+
 def get_video_materials(
     task_id,
     params,
@@ -741,6 +830,43 @@ def get_video_materials(
                 task_id,
                 "materials",
                 "no usable local or Pexels materials found",
+            )
+            return None
+        return combined
+    elif params.video_source in (
+        "canva",
+        "canva_and_local",
+        "canva_and_pexels",
+        "canva_pexels_and_local",
+    ):
+        if params.video_source == "canva" and not canva_service.is_connected():
+            _mark_task_failed(
+                task_id,
+                "materials",
+                "Canva is not connected — connect it in Settings before using Canva "
+                "as a video source",
+            )
+            return None
+
+        layers_by_source = {
+            "canva": ("canva",),
+            "canva_and_local": ("local", "canva"),
+            "canva_and_pexels": ("canva", "pexels"),
+            "canva_pexels_and_local": ("local", "canva", "pexels"),
+        }
+        logger.info(f"\n\n## gathering materials from {params.video_source}")
+        combined = _gather_layered_materials(
+            task_id,
+            params,
+            video_terms,
+            audio_duration,
+            layers_by_source[params.video_source],
+        )
+        if not combined:
+            _mark_task_failed(
+                task_id,
+                "materials",
+                f"no usable materials were found for source: {params.video_source}",
             )
             return None
         return combined
@@ -906,6 +1032,26 @@ def _record_loomloom_run_reference(
     return None
 
 
+def _deliver_generated_video(video_path: str, dest_name: str) -> None:
+    """Copies a finished video into storage/generated_videos/ and, if configured,
+    sends it to Telegram. Best-effort and non-fatal on purpose: this runs after the
+    video has already been successfully generated, so a copy/network failure here
+    must not surface as a task failure — same philosophy as _initialize_edit_project."""
+    try:
+        dest_dir = utils.storage_dir("generated_videos", create=True)
+        dest_path = path.join(dest_dir, dest_name)
+        shutil.copy2(video_path, dest_path)
+        logger.info(f"saved generated video: {dest_path}")
+    except Exception as exc:
+        logger.warning(f"could not save generated video to generated_videos/: {exc}")
+        return
+
+    try:
+        telegram_bot.send_video(dest_path, caption=dest_name)
+    except Exception as exc:
+        logger.warning(f"telegram delivery raised unexpectedly: {exc}")
+
+
 def generate_final_videos(
     task_id, params, downloaded_videos, audio_file, subtitle_path, audio_duration
 ):
@@ -1011,6 +1157,7 @@ def generate_final_videos(
 
         final_video_paths.append(final_video_path)
         combined_video_paths.append(combined_video_path)
+        _deliver_generated_video(final_video_path, f"{task_id}-{index}.mp4")
 
         if index == 1:
             # The Edit feature (ProjectManager) models one editable video per task. When

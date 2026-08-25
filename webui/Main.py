@@ -2876,13 +2876,25 @@ def _render_canva_settings(panel):
             return
 
         if canva_service.is_connected():
-            status_col, disconnect_col = st.columns([3, 1])
+            # Fetched synchronously (not via a rerun-then-fetch round trip): the Settings
+            # dialog isn't a @st.fragment, so scope="fragment" reruns aren't valid from here
+            # on the initial render — only on reruns already triggered from inside an actual
+            # fragment (e.g. this same button's own click).
             profile = st.session_state.get("canva_connected_profile")
+            if profile is None:
+                try:
+                    profile = canva_service.get_connected_profile()
+                except canva_service.CanvaError as exc:
+                    logger.warning(f"failed to load connected Canva profile: {exc}")
+                    profile = {}
+                st.session_state["canva_connected_profile"] = profile
+
+            status_col, disconnect_col = st.columns([3, 1])
             with status_col:
                 st.success(
                     tr("Canva Connected As").format(
-                        name=(profile or {}).get("display_name")
-                        or (profile or {}).get("user_id")
+                        name=profile.get("display_name")
+                        or profile.get("user_id")
                         or "..."
                     )
                 )
@@ -2893,16 +2905,7 @@ def _render_canva_settings(panel):
             ):
                 canva_service.disconnect()
                 st.session_state.pop("canva_connected_profile", None)
-                st.rerun(scope="fragment")
-
-            if profile is None:
-                try:
-                    st.session_state["canva_connected_profile"] = (
-                        canva_service.get_connected_profile()
-                    )
-                except canva_service.CanvaError as exc:
-                    logger.warning(f"failed to load connected Canva profile: {exc}")
-                st.rerun(scope="fragment")
+                st.rerun(scope="app")
             return
 
         try:
