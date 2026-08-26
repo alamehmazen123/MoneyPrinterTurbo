@@ -164,6 +164,8 @@
     "Sonilo Connection Test Succeeded": "Conexión con Sonilo correcta.",
     "Sonilo Connection Test Failed": "Falló la conexión con Sonilo: {error}",
     "Sonilo BGM Fallback Warning": "El video {index} se generó sin música de Sonilo porque falló la solicitud de música.",
+    "High Duplicate Rate Warning": "Se filtraron {count} clips casi duplicados al elegir material para este vídeo — los resultados de búsqueda para este tema podrían haber tenido poca variedad.",
+    "Loudness Off Target Warning": "La masterización de audio del vídeo {index} alcanzó {lufs} LUFS, más lejos del objetivo de -14 LUFS de lo esperado — la mezcla debería seguir siendo utilizable, pero conviene comprobar que suena bien.",
     "ElevenLabs Background Music": "Música automática adaptada al video (ElevenLabs)",
     "ElevenLabs Music API Key": "Clave API de ElevenLabs ([Obtener clave](https://elevenlabs.io/app/settings/api-keys))",
     "ElevenLabs API Key Help": "Esta clave se comparte con ElevenLabs TTS, se oculta y se guarda en tu config.toml local.",

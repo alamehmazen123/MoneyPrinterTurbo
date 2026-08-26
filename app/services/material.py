@@ -1205,6 +1205,7 @@ def download_videos(
     audio_duration: float = 0.0,
     max_clip_duration: int = 5,
     match_script_order: bool = False,
+    quality_stats: dict | None = None,
 ) -> List[str]:
     # 节流触发的自动清理：storage/cache_videos/ 之前只能靠 WebUI 的手动清理按钮
     # 回收空间，长期无人干预运行会无限增长。这里只清理 30 天以上的旧文件，且
@@ -1320,6 +1321,13 @@ def download_videos(
                     for accepted in accepted_hashes
                 ):
                     logger.info(f"skipping near-duplicate candidate: {saved_video_path}")
+                    if quality_stats is not None:
+                        # Render Quality Report (roadmap Phase 10): surfaced later as an
+                        # informational warning when this count gets high enough to suggest
+                        # the search results lacked variety for this subject.
+                        quality_stats["duplicates_filtered"] = (
+                            quality_stats.get("duplicates_filtered", 0) + 1
+                        )
                     continue
                 if candidate_hash is not None:
                     accepted_hashes.append(candidate_hash)

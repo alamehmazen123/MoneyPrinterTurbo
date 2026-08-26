@@ -1178,6 +1178,58 @@ class TestCoverrProvider(unittest.TestCase):
 
         self.assertEqual(result, ["/tmp/vid-0.mp4", "/tmp/vid-2.mp4"])
 
+    def test_download_videos_reports_duplicate_count_via_quality_stats(self):
+        """video-quality roadmap Phase 10: when a caller passes a quality_stats dict, each
+        skipped near-duplicate increments duplicates_filtered — the Render Quality Report's
+        raw material for later warning thresholds. Callers that don't care (quality_stats=None,
+        the default) see no behavior change, per test_download_videos_skips_near_duplicate_
+        candidates above."""
+        config.app.pop("material_directory", None)
+        config.proxy.clear()
+
+        items = []
+        for i in range(3):
+            item = material.MaterialInfo()
+            item.provider = "pexels"
+            item.url = f"https://example.com/video-{i}.mp4"
+            item.duration = 5
+            items.append(item)
+
+        saved_paths = ["/tmp/vid-0.mp4", "/tmp/vid-1.mp4", "/tmp/vid-2.mp4"]
+        hashes = {
+            "/tmp/vid-0.mp4": 0b0000_0000,
+            "/tmp/vid-1.mp4": 0b0000_0011,
+            "/tmp/vid-2.mp4": 0xFFFF_FFFF_FFFF_0000,
+        }
+        quality_stats = {}
+
+        with patch(
+            "app.services.material.search_videos_pexels",
+            return_value=items,
+        ), patch(
+            "app.services.material.save_video",
+            side_effect=saved_paths,
+        ), patch(
+            "app.services.material.material_cache.load_material_search_cache",
+            return_value=None,
+        ), patch(
+            "app.services.material.material_cache.save_material_search_cache",
+        ), patch(
+            "app.services.material._compute_video_representative_hash",
+            side_effect=lambda path: hashes[path],
+        ):
+            material.download_videos(
+                task_id="t-dedup-stats",
+                search_terms=["nature"],
+                source="pexels",
+                video_concat_mode="sequential",
+                audio_duration=100,
+                max_clip_duration=5,
+                quality_stats=quality_stats,
+            )
+
+        self.assertEqual(quality_stats["duplicates_filtered"], 1)
+
     def test_download_videos_prefers_first_search_term_as_opening_shot(self):
         """video-quality roadmap Phase 9: with concat_mode=random, the first downloaded clip
         should always match the first (most salient) search term, regardless of how the rest of

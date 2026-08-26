@@ -162,6 +162,8 @@
     "Sonilo Connection Test Succeeded": "Sonilo bağlantısı başarılı.",
     "Sonilo Connection Test Failed": "Sonilo bağlantısı başarısız: {error}",
     "Sonilo BGM Fallback Warning": "Müzik isteği başarısız olduğu için {index}. video Sonilo arka plan müziği olmadan oluşturuldu.",
+    "High Duplicate Rate Warning": "Bu video için materyal seçilirken {count} neredeyse birebir aynı klip filtrelendi — bu konudaki arama sonuçlarının çeşitliliği sınırlı olabilir.",
+    "Loudness Off Target Warning": "{index}. videonun ses masterlama işlemi {lufs} LUFS'a ulaştı; bu, -14 LUFS hedefinden beklenenden daha uzak — mix yine de kullanılabilir olmalı, ama doğru geldiğinden emin olmak için kontrol edin.",
     "ElevenLabs Background Music": "Videoya uyumlu otomatik müzik (ElevenLabs)",
     "ElevenLabs Music API Key": "ElevenLabs API Anahtarı ([Anahtar al](https://elevenlabs.io/app/settings/api-keys))",
     "ElevenLabs API Key Help": "Bu anahtar ElevenLabs TTS ile ortaktır, maskelenir ve yerel config.toml dosyasına kaydedilir.",

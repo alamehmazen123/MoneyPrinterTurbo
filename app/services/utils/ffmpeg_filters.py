@@ -322,16 +322,21 @@ def build_loudnorm_apply_filter(
     falling back to single-pass mode otherwise. Always chains a brick-wall alimiter afterwards
     so normalization can never introduce clipping, regardless of measurement accuracy — this is
     the "safety limiter" half of Phase 5, applied unconditionally rather than only when
-    ducking/normalization actually pushed something hot."""
+    ducking/normalization actually pushed something hot.
+
+    print_format=json (not summary): the Render Quality Report (roadmap Phase 10) parses this
+    same pass's own stderr via parse_loudnorm_measurement() to read back the achieved output_i —
+    the "did mastering actually land near target?" number — for free, no extra measurement pass
+    needed."""
     if measured:
         loudnorm = (
             f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:"
             f"measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:"
             f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:"
-            f"offset={measured.get('target_offset', 0)}:linear=true:print_format=summary"
+            f"offset={measured.get('target_offset', 0)}:linear=true:print_format=json"
         )
     else:
-        loudnorm = f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=summary"
+        loudnorm = f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
     limiter = f"alimiter=limit={_db_to_linear(limiter_ceiling_db):.6f}"
     return f"{loudnorm},{limiter}"
 

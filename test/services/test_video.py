@@ -2077,10 +2077,19 @@ class TestApplyAudioMastering(unittest.TestCase):
 
     def test_missing_input_file_degrades_without_raising(self):
         missing_path = os.path.join(self.tmp_dir, "does-not-exist.mp4")
-        vd._apply_audio_mastering(missing_path)  # must not raise
+        result = vd._apply_audio_mastering(missing_path)  # must not raise
+        self.assertIsNone(result)
 
         leftovers = [f for f in os.listdir(self.tmp_dir) if f.endswith(".mastered.mp4")]
         self.assertEqual(leftovers, [])
+
+    def test_returns_the_achieved_lufs_close_to_target(self):
+        """video-quality roadmap Phase 10: the Render Quality Report reads this return value
+        back to know whether mastering actually landed near LOUDNORM_TARGET_I — verified here
+        against a real ffmpeg two-pass run, not a mocked value."""
+        achieved = vd._apply_audio_mastering(self.video_file)
+        self.assertIsNotNone(achieved)
+        self.assertAlmostEqual(achieved, vd.ffmpeg_filters.LOUDNORM_TARGET_I, delta=1.0)
 
 
 if __name__ == "__main__":

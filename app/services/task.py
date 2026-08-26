@@ -35,6 +35,7 @@ from app.services import (
 from app.services.project_manager import ProjectManager
 from app.services import upload_post
 from app.services import state as sm
+from app.services.utils import ffmpeg_filters
 from app.utils import file_security, utils
 
 
@@ -89,6 +90,13 @@ _VIDEO_MUSIC_PROVIDERS = {
         "display_name": "ElevenLabs",
     },
 }
+
+# Render Quality Report thresholds (video-quality roadmap Phase 10) — informational only, never
+# fail a render. Surfaces numbers each phase already computes rather than adding a new analysis
+# engine; a small margin from target is normal and not worth flagging, so these are set to catch
+# only genuinely off results.
+_LOUDNESS_OFF_TARGET_DELTA_LUFS = 2.0
+_HIGH_DUPLICATE_RATE_THRESHOLD = 3
 
 
 def _get_video_music_prompt(params: VideoParams) -> str:
@@ -693,6 +701,7 @@ def _gather_layered_materials(
     video_terms,
     audio_duration,
     layers: tuple[str, ...],
+    quality_stats: dict | None = None,
 ) -> list[str]:
     """Fills the total material-duration budget by walking `layers` in order, each
     contributing footage until the budget is met — the same "collect what's already vetted,
@@ -757,6 +766,7 @@ def _gather_layered_materials(
                     audio_duration=remaining_budget,
                     max_clip_duration=params.video_clip_duration,
                     match_script_order=params.match_materials_to_script,
+                    quality_stats=quality_stats,
                 )
                 or []
             )
@@ -783,6 +793,7 @@ def get_video_materials(
     video_terms,
     audio_duration,
     loomloom_video_request: loomloom.LoomLoomConfirmedVideoRequest | None = None,
+    quality_stats: dict | None = None,
 ):
     if params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
@@ -830,6 +841,7 @@ def get_video_materials(
                 audio_duration=remaining_budget,
                 max_clip_duration=params.video_clip_duration,
                 match_script_order=params.match_materials_to_script,
+                quality_stats=quality_stats,
             ) or []
 
         combined = local_paths + downloaded_videos
@@ -869,6 +881,7 @@ def get_video_materials(
             video_terms,
             audio_duration,
             layers_by_source[params.video_source],
+            quality_stats=quality_stats,
         )
         if not combined:
             _mark_task_failed(
@@ -956,6 +969,7 @@ def get_video_materials(
             audio_duration=audio_duration * params.video_count,
             max_clip_duration=params.video_clip_duration,
             match_script_order=params.match_materials_to_script,
+            quality_stats=quality_stats,
         )
         if not downloaded_videos:
             _mark_task_failed(
@@ -1210,6 +1224,7 @@ def generate_final_videos(
                 warnings.append({"code": warning_code, "video_index": index})
 
         logger.info(f"\n\n## generating video: {index} => {final_video_path}")
+        video_quality_stats: dict = {}
         bgm_mix_succeeded = video.generate_video(
             video_path=combined_video_path,
             audio_path=audio_file,
@@ -1217,7 +1232,25 @@ def generate_final_videos(
             output_file=final_video_path,
             params=params,
             bgm_file_override=bgm_file_override,
+            quality_stats=video_quality_stats,
         )
+        # Render Quality Report (roadmap Phase 10): informational only — surfaces a number the
+        # mastering pass already computes rather than adding a new analysis engine. Only fires
+        # when achieved loudness misses LOUDNORM_TARGET_I by enough to suggest the mastering
+        # pass didn't land as intended (e.g. measurement failed and it fell back to single-pass
+        # on unusual source audio), not on every normal, small margin of error.
+        achieved_lufs = video_quality_stats.get("achieved_lufs")
+        if achieved_lufs is not None and (
+            abs(achieved_lufs - ffmpeg_filters.LOUDNORM_TARGET_I)
+            > _LOUDNESS_OFF_TARGET_DELTA_LUFS
+        ):
+            warnings.append(
+                {
+                    "code": "loudness_off_target",
+                    "video_index": index,
+                    "achieved_lufs": round(achieved_lufs, 1),
+                }
+            )
         if "canva" in params.video_source:
             _append_hospital_closing_clip(final_video_path, params.video_aspect)
         if (
@@ -2446,12 +2479,14 @@ def _run_pipeline(
     sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=40)
 
     # 5. Get video materials
+    material_quality_stats: dict = {}
     downloaded_videos = get_video_materials(
         task_id,
         params,
         video_terms,
         audio_duration,
         loomloom_video_request=loomloom_video_request,
+        quality_stats=material_quality_stats,
     )
     if not downloaded_videos:
         return _mark_task_failed(
@@ -2494,6 +2529,18 @@ def _run_pipeline(
             "video",
             "failed to generate final video",
         )
+
+    # Render Quality Report (roadmap Phase 10): material fetching is shared across every video
+    # in this task (see get_video_materials/generate_final_videos above), so this is a task-level
+    # signal rather than one per video_index. Only fires above the threshold — a couple of
+    # filtered duplicates is normal and not worth a warning; several suggests this subject's
+    # search results genuinely lacked variety.
+    duplicates_filtered = material_quality_stats.get("duplicates_filtered", 0)
+    if duplicates_filtered >= _HIGH_DUPLICATE_RATE_THRESHOLD:
+        generation_warnings = [
+            *generation_warnings,
+            {"code": "high_duplicate_rate", "count": duplicates_filtered},
+        ]
 
     logger.success(
         f"task {task_id} finished, generated {len(final_video_paths)} videos."

@@ -332,7 +332,7 @@ def _duck_bgm_clip(
         delete_files(rendered_path)
 
 
-def _apply_audio_mastering(video_file: str, threads: int = 2) -> None:
+def _apply_audio_mastering(video_file: str, threads: int = 2) -> Optional[float]:
     """
     Post-process the final muxed output: two-pass loudnorm (EBU R128, ~-14 LUFS) plus a
     safety limiter on its audio track, remuxed with the untouched video stream via
@@ -341,6 +341,11 @@ def _apply_audio_mastering(video_file: str, threads: int = 2) -> None:
     Runs after the render has already succeeded, so any failure here (no audio stream,
     ffmpeg error, etc.) must leave the existing output file alone rather than losing a
     finished render over a mastering step — never raises.
+
+    Returns the achieved integrated loudness (LUFS) reported by the apply pass's own JSON
+    output, or None if mastering failed or that value couldn't be parsed — the Render Quality
+    Report (roadmap Phase 10) surfaces this as an informational warning when it lands far from
+    LOUDNORM_TARGET_I.
     """
     ffmpeg_binary = utils.get_ffmpeg_binary()
     temp_output = f"{video_file}.mastered.mp4"
@@ -382,11 +387,20 @@ def _apply_audio_mastering(video_file: str, threads: int = 2) -> None:
                 f"{(apply_result.stderr or '').strip()[:300]}"
             )
             delete_files(temp_output)
-            return
+            return None
         os.replace(temp_output, video_file)
+
+        achieved = ffmpeg_filters.parse_loudnorm_measurement(apply_result.stderr or "")
+        if achieved:
+            try:
+                return float(achieved["output_i"])
+            except (KeyError, TypeError, ValueError):
+                return None
+        return None
     except Exception as e:
         logger.warning(f"audio mastering pass failed, keeping unmastered output: {str(e)}")
         delete_files(temp_output)
+        return None
 
 
 def _fallback_write_videofile(clip, output_file: str, failed_codec: str, reason: str, **kwargs):
@@ -1547,6 +1561,7 @@ def generate_video(
     output_file: str,
     params: VideoParams,
     bgm_file_override: str | None = None,
+    quality_stats: dict | None = None,
 ) -> bool:
     """
     合成最终视频，并返回本次背景音乐处理是否成功。
@@ -1554,6 +1569,10 @@ def generate_video(
     返回值只描述 BGM 处理状态：没有请求 BGM 或成功混合时返回 True；请求了
     BGM 但加载、特效或混合失败时返回 False。即使 BGM 失败仍会继续输出只有
     旁白的视频，让任务编排层决定是否向用户展示降级警告。
+
+    quality_stats（可选）：Render Quality Report（roadmap Phase 10）的统计信息落地点，
+    调用方传入一个可变 dict 即可选择性接收 "achieved_lufs"（音频母带处理实际达到的
+    响度）；不传则完全不影响现有行为。
     """
     aspect = VideoAspect(params.video_aspect)
     video_width, video_height = aspect.to_resolution()
@@ -1910,7 +1929,9 @@ def generate_video(
         # Phase 5 mastering: normalize final loudness to a consistent target and add a
         # safety limiter, regardless of whether BGM mixing ran — narration-only renders
         # get the same consistent loudness target as BGM-mixed ones.
-        _apply_audio_mastering(output_file, threads=params.n_threads or 2)
+        achieved_lufs = _apply_audio_mastering(output_file, threads=params.n_threads or 2)
+        if quality_stats is not None and achieved_lufs is not None:
+            quality_stats["achieved_lufs"] = achieved_lufs
         return bgm_mix_succeeded
 
 

@@ -1724,6 +1724,18 @@ def _render_generation_task_snapshot(task_id, task):
                     index=warning.get("video_index", "")
                 )
             )
+        elif isinstance(warning, Mapping) and warning.get("code") == "high_duplicate_rate":
+            # Render Quality Report (video-quality roadmap Phase 10).
+            st.warning(
+                tr("High Duplicate Rate Warning").format(count=warning.get("count", ""))
+            )
+        elif isinstance(warning, Mapping) and warning.get("code") == "loudness_off_target":
+            st.warning(
+                tr("Loudness Off Target Warning").format(
+                    index=warning.get("video_index", ""),
+                    lufs=warning.get("achieved_lufs", ""),
+                )
+            )
         else:
             st.warning(str(warning))
 

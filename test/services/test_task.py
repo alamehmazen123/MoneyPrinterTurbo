@@ -308,6 +308,60 @@ class TestTaskService(unittest.TestCase):
         self.assertEqual(warnings, [{"code": "sonilo_bgm_failed", "video_index": 1}])
         self.assertTrue(generate.call_args.kwargs["bgm_file_override"].endswith(".m4a"))
 
+    def test_generate_final_videos_warns_when_loudness_misses_target(self):
+        """video-quality roadmap Phase 10: an achieved LUFS far from LOUDNORM_TARGET_I
+        (reported via generate_video's quality_stats out-param) surfaces an informational
+        warning rather than silently shipping an off-target render."""
+        params = VideoParams(video_subject="test", video_count=1)
+
+        def fake_generate_video(*_args, quality_stats=None, **_kwargs):
+            if quality_stats is not None:
+                quality_stats["achieved_lufs"] = -20.0  # well below the -14 target
+            return True
+
+        with (
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
+            patch.object(tm.video, "generate_video", side_effect=fake_generate_video),
+            patch.object(tm.sm.state, "update_task"),
+        ):
+            _, _, warnings = tm.generate_final_videos(
+                task_id="lufs-off-target",
+                params=params,
+                downloaded_videos=["material.mp4"],
+                audio_file="audio.mp3",
+                subtitle_path="",
+                audio_duration=5,
+            )
+
+        self.assertEqual(
+            warnings,
+            [{"code": "loudness_off_target", "video_index": 1, "achieved_lufs": -20.0}],
+        )
+
+    def test_generate_final_videos_no_warning_when_loudness_is_close_to_target(self):
+        params = VideoParams(video_subject="test", video_count=1)
+
+        def fake_generate_video(*_args, quality_stats=None, **_kwargs):
+            if quality_stats is not None:
+                quality_stats["achieved_lufs"] = -14.3
+            return True
+
+        with (
+            patch.object(tm.video, "combine_videos", return_value=("combined.mp4", [])),
+            patch.object(tm.video, "generate_video", side_effect=fake_generate_video),
+            patch.object(tm.sm.state, "update_task"),
+        ):
+            _, _, warnings = tm.generate_final_videos(
+                task_id="lufs-on-target",
+                params=params,
+                downloaded_videos=["material.mp4"],
+                audio_file="audio.mp3",
+                subtitle_path="",
+                audio_duration=5,
+            )
+
+        self.assertEqual(warnings, [])
+
     def test_run_pipeline_fails_fast_when_ffmpeg_is_not_ready(self):
         """完整视频流水线必须在 LLM/TTS/素材服务之前先确认 FFmpeg 可用。"""
         params = VideoParams(video_subject="test")
@@ -1441,6 +1495,76 @@ class TestTaskService(unittest.TestCase):
         self.assertEqual(
             published_task["cross_post_state"], tm.const.CROSS_POST_STATE_COMPLETE
         )
+
+    def test_run_pipeline_warns_on_high_duplicate_rate(self):
+        """video-quality roadmap Phase 10: material fetching is shared across every video in
+        the task, so a high near-duplicate count (reported via get_video_materials's
+        quality_stats out-param) surfaces as one task-level warning rather than a per-video
+        one."""
+        params = VideoParams(video_subject="Coffee")
+        state = MemoryState()
+
+        def fake_get_video_materials(
+            task_id, params, video_terms, audio_duration,
+            loomloom_video_request=None, quality_stats=None,
+        ):
+            if quality_stats is not None:
+                quality_stats["duplicates_filtered"] = 5
+            return ["clip.mp4"]
+
+        with (
+            patch.object(tm, "generate_script", return_value="generated script"),
+            patch.object(tm, "generate_terms", return_value=["coffee"]),
+            patch.object(tm, "save_script_data"),
+            patch.object(
+                tm, "generate_audio", return_value=("audio.mp3", 5, object())
+            ),
+            patch.object(tm, "generate_subtitle", return_value="subtitle.srt"),
+            patch.object(tm, "get_video_materials", side_effect=fake_get_video_materials),
+            patch.object(
+                tm,
+                "generate_final_videos",
+                return_value=(["final.mp4"], ["combined.mp4"], []),
+            ),
+            patch.object(tm.sm, "state", state),
+        ):
+            result = tm.start("high-duplicate-task", params)
+
+        self.assertEqual(
+            result.get("warnings"), [{"code": "high_duplicate_rate", "count": 5}]
+        )
+
+    def test_run_pipeline_no_warning_below_the_duplicate_rate_threshold(self):
+        params = VideoParams(video_subject="Coffee")
+        state = MemoryState()
+
+        def fake_get_video_materials(
+            task_id, params, video_terms, audio_duration,
+            loomloom_video_request=None, quality_stats=None,
+        ):
+            if quality_stats is not None:
+                quality_stats["duplicates_filtered"] = 1
+            return ["clip.mp4"]
+
+        with (
+            patch.object(tm, "generate_script", return_value="generated script"),
+            patch.object(tm, "generate_terms", return_value=["coffee"]),
+            patch.object(tm, "save_script_data"),
+            patch.object(
+                tm, "generate_audio", return_value=("audio.mp3", 5, object())
+            ),
+            patch.object(tm, "generate_subtitle", return_value="subtitle.srt"),
+            patch.object(tm, "get_video_materials", side_effect=fake_get_video_materials),
+            patch.object(
+                tm,
+                "generate_final_videos",
+                return_value=(["final.mp4"], ["combined.mp4"], []),
+            ),
+            patch.object(tm.sm, "state", state),
+        ):
+            result = tm.start("low-duplicate-task", params)
+
+        self.assertIsNone(result.get("warnings"))
 
     def test_cross_post_worker_failure_does_not_change_video_completion(self):
         """发布线程异常只能更新发布状态，不能破坏已完成的视频结果。"""

@@ -164,6 +164,8 @@
     "Sonilo Connection Test Succeeded": "Kết nối Sonilo thành công.",
     "Sonilo Connection Test Failed": "Kết nối Sonilo thất bại: {error}",
     "Sonilo BGM Fallback Warning": "Video {index} được tạo không có nhạc Sonilo vì yêu cầu tạo nhạc thất bại.",
+    "High Duplicate Rate Warning": "Đã lọc {count} clip gần trùng lặp khi chọn tư liệu cho video này — kết quả tìm kiếm cho chủ đề này có thể thiếu đa dạng.",
+    "Loudness Off Target Warning": "Quá trình mastering âm thanh của video {index} đạt {lufs} LUFS, lệch khỏi mục tiêu -14 LUFS nhiều hơn dự kiến — bản phối có lẽ vẫn dùng được, nhưng nên kiểm tra lại xem âm thanh có ổn không.",
     "ElevenLabs Background Music": "Nhạc tự động phù hợp với video (ElevenLabs)",
     "ElevenLabs Music API Key": "Khóa API ElevenLabs ([Lấy khóa](https://elevenlabs.io/app/settings/api-keys))",
     "ElevenLabs API Key Help": "Khóa này được dùng chung với ElevenLabs TTS, được che và lưu trong config.toml cục bộ.",

@@ -174,6 +174,8 @@
     "Sonilo Connection Test Succeeded": "Sonilo connection succeeded.",
     "Sonilo Connection Test Failed": "Sonilo connection failed: {error}",
     "Sonilo BGM Fallback Warning": "Video {index} was generated without Sonilo background music because the music request failed.",
+    "High Duplicate Rate Warning": "Filtered {count} near-duplicate clips while picking material for this video — the search results for this subject may have had limited variety.",
+    "Loudness Off Target Warning": "Video {index}'s audio mastering landed at {lufs} LUFS, further from the -14 LUFS target than expected — the mix should still be usable, but double-check it sounds right.",
     "ElevenLabs Background Music": "Automatic Video-Matched Music (ElevenLabs AI)",
     "ElevenLabs Music API Key": "ElevenLabs API Key ([Get API Key](https://elevenlabs.io/app/settings/api-keys))",
     "ElevenLabs API Key Help": "This key is shared with ElevenLabs TTS. It is masked and saved in your local config.toml.",
