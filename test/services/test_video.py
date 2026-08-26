@@ -744,6 +744,52 @@ class TestVideoService(unittest.TestCase):
 
         self.assertNotIn("h264_nvenc", vd._runtime_disabled_video_codecs)
 
+    def test_concat_video_clips_adds_vf_when_video_filter_given(self):
+        """video-quality roadmap Phase 4 step 2: the hard-cut concat path already re-encodes,
+        so the shared grade + grain rides along as a -vf flag with no extra ffmpeg pass."""
+
+        def fake_run(command, capture_output, text, check):
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_file = os.path.join(temp_dir, "clip.mp4")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+            Path(clip_file).write_bytes(b"fake")
+
+            with patch.object(vd.subprocess, "run", side_effect=fake_run) as run:
+                vd.concat_video_clips_with_ffmpeg(
+                    clip_files=[clip_file],
+                    output_file=output_file,
+                    threads=1,
+                    output_dir=temp_dir,
+                    video_filter="eq=contrast=1.08,noise=alls=6:allf=t",
+                )
+
+        command = run.call_args.args[0]
+        self.assertEqual(
+            command[command.index("-vf") + 1], "eq=contrast=1.08,noise=alls=6:allf=t"
+        )
+
+    def test_concat_video_clips_omits_vf_when_no_video_filter_given(self):
+        def fake_run(command, capture_output, text, check):
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_file = os.path.join(temp_dir, "clip.mp4")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+            Path(clip_file).write_bytes(b"fake")
+
+            with patch.object(vd.subprocess, "run", side_effect=fake_run) as run:
+                vd.concat_video_clips_with_ffmpeg(
+                    clip_files=[clip_file],
+                    output_file=output_file,
+                    threads=1,
+                    output_dir=temp_dir,
+                )
+
+        command = run.call_args.args[0]
+        self.assertNotIn("-vf", command)
+
     def test_xfade_concat_builds_one_input_per_clip_and_maps_the_output_label(self):
         """xfade_concat_video_clips_with_ffmpeg() — video-quality roadmap Phase 1's real
         crossfade concat. Verifies the constructed ffmpeg command shape (one -i per clip, the
@@ -781,6 +827,37 @@ class TestVideoService(unittest.TestCase):
             self.assertEqual(command[command.index("-map") + 1], "[vout]")
             self.assertIn("-t", command)
             self.assertEqual(command[command.index("-t") + 1], "14.000")
+
+    def test_xfade_concat_chains_the_shared_grade_filter_onto_the_final_label(self):
+        """video-quality roadmap Phase 4 step 2: an optional video_filter (the shared grade +
+        grain) must be chained onto the xfade graph's own final label, and -map must follow it
+        to the new, relabeled output rather than the pre-grade [vout]."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_files = [
+                os.path.join(temp_dir, "clip-1.mp4"),
+                os.path.join(temp_dir, "clip-2.mp4"),
+            ]
+            for clip_file in clip_files:
+                Path(clip_file).write_bytes(b"fake")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+
+            with patch.object(vd.subprocess, "run") as run:
+                run.return_value = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+                vd.xfade_concat_video_clips_with_ffmpeg(
+                    clip_files=clip_files,
+                    clip_durations=[4.0, 6.0],
+                    transition_mode="FadeIn",
+                    transition_duration=0.35,
+                    output_file=output_file,
+                    threads=2,
+                    output_dir=temp_dir,
+                    video_filter="eq=contrast=1.08",
+                )
+
+            command = run.call_args.args[0]
+            filter_complex = command[command.index("-filter_complex") + 1]
+            self.assertIn(";[vout]eq=contrast=1.08[vout_graded]", filter_complex)
+            self.assertEqual(command[command.index("-map") + 1], "[vout_graded]")
 
     def test_xfade_concat_falls_back_after_runtime_encoder_failure(self):
         """Same codec-fallback contract as the hard-cut concat path (see
@@ -1076,9 +1153,11 @@ class TestVideoService(unittest.TestCase):
                     max_clip_duration=max_clip_duration,
                     clip_speed=clip_speed,
                     # This helper's fake clip only stubs subclipped/with_speed_scaled/close —
-                    # camera motion (Phase 3) is orthogonal to what it verifies (source-range/
-                    # speed math), so keep it off rather than widening the fake's surface.
+                    # camera motion (Phase 3) and color normalization (Phase 4) are orthogonal
+                    # to what it verifies (source-range/speed math), so keep both off rather
+                    # than widening the fake's surface.
                     motion_enabled=False,
+                    color_grade_enabled=False,
                 )
 
         return source_ranges, written_durations
@@ -1163,9 +1242,11 @@ class TestVideoService(unittest.TestCase):
                                     video_transition_mode=None,
                                     max_clip_duration=10,
                                     # This fake clip only stubs subclipped() — camera motion
-                                    # (Phase 3) is orthogonal to what this test verifies (the
-                                    # safety-margin clip count), so keep it off.
+                                    # (Phase 3) and color normalization (Phase 4) are orthogonal
+                                    # to what this test verifies (the safety-margin clip count),
+                                    # so keep both off.
                                     motion_enabled=False,
+                                    color_grade_enabled=False,
                                 )
 
         self.assertEqual(result_path, combined_video_path)

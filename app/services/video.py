@@ -448,6 +448,7 @@ def concat_video_clips_with_ffmpeg(
     threads: int,
     output_dir: str,
     max_duration: float | None = None,
+    video_filter: str = "",
 ):
     concat_list_file = os.path.join(output_dir, "ffmpeg-concat-list.txt")
     with open(concat_list_file, "w", encoding="utf-8") as fp:
@@ -471,6 +472,10 @@ def concat_video_clips_with_ffmpeg(
             "-pix_fmt",
             "yuv420p",
         ]
+        if video_filter:
+            # This path already re-encodes (never a stream copy), so the shared grade (roadmap
+            # Phase 4 step 2) is effectively free here — no extra decode/encode pass needed.
+            command.extend(["-vf", video_filter])
         if max_duration is not None and max_duration > 0:
             command.extend(["-t", f"{max_duration:.3f}"])
         command.append(output_file)
@@ -514,6 +519,7 @@ def xfade_concat_video_clips_with_ffmpeg(
     threads: int,
     output_dir: str,
     max_duration: float | None = None,
+    video_filter: str = "",
 ):
     """Joins clip_files with real xfade crossfades instead of the `concat` demuxer's hard cuts
     — video-quality roadmap Phase 1. Every clip already has its final on-screen look
@@ -534,6 +540,12 @@ def xfade_concat_video_clips_with_ffmpeg(
     )
     filter_complex, output_label = ffmpeg_filters.build_xfade_filter_complex(
         clip_durations, transitions, effective_durations
+    )
+    # Shared grade + grain (roadmap Phase 4 step 2): one more stage chained onto the xfade
+    # graph's own final label, so it's applied once across the whole assembled video rather
+    # than per clip.
+    filter_complex, output_label = ffmpeg_filters.append_output_filter(
+        filter_complex, output_label, video_filter
     )
 
     def build_command(codec: str) -> list[str]:
@@ -777,9 +789,11 @@ def _prepare_clip_for_slot(
     output_path: str,
     cartoon_style: Optional[str] = None,
     motion_enabled: bool = True,
+    color_grade_enabled: bool = True,
 ) -> Optional["SubClippedVideoClip"]:
     """Renders one subclip into its final on-screen form — subclip, speed, cover-crop resize,
-    camera motion, cartoon style, max-duration cap — and writes it to output_path. Factored out of
+    color normalization, camera motion, cartoon style, max-duration cap — and writes it to
+    output_path. Factored out of
     combine_videos()'s main assembly loop so the post-generation Edit feature's replace-clip
     flow (task.py's regenerate_clip) can put a new piece of footage through the *exact* same
     visual pipeline as an originally-generated clip, rather than duplicating this logic.
@@ -824,6 +838,12 @@ def _prepare_clip_for_slot(
                     width=video_width,
                     height=video_height,
                 )
+
+        if color_grade_enabled:
+            # Per-clip color normalization (roadmap Phase 4, step 1): nudges this clip's own
+            # mean color toward a shared reference before motion/style are applied, so those
+            # later per-frame transforms operate on the already-normalized frame.
+            clip = video_effects.normalize_clip_color(clip)
 
         if motion_enabled:
             # Cinematic camera motion (roadmap Phase 3): applied after the cover-crop resize so
@@ -896,6 +916,7 @@ def combine_videos(
     video_cartoon_style: VideoCartoonStyle = None,
     transition_duration: float = 0.35,
     motion_enabled: bool = True,
+    color_grade_enabled: bool = True,
 ) -> Tuple[str, List[dict]]:
     audio_clip = AudioFileClip(audio_file)
     try:
@@ -1002,6 +1023,7 @@ def combine_videos(
             clip_file,
             cartoon_style=cartoon_style_value,
             motion_enabled=motion_enabled,
+            color_grade_enabled=color_grade_enabled,
         )
         if prepared is None:
             continue
@@ -1055,6 +1077,9 @@ def combine_videos(
 
     clip_files = [clip.file_path for clip in processed_clips]
     clip_durations = [clip.duration for clip in processed_clips]
+    shared_grade_filter = (
+        ffmpeg_filters.build_shared_grade_filter() if color_grade_enabled else ""
+    )
     if transition_value in (None, VideoTransitionMode.none.value) or len(clip_files) < 2:
         logger.info(f"concatenating {len(clip_files)} clips with ffmpeg (hard cuts)")
         concat_video_clips_with_ffmpeg(
@@ -1063,6 +1088,7 @@ def combine_videos(
             threads=threads,
             output_dir=output_dir,
             max_duration=audio_duration,
+            video_filter=shared_grade_filter,
         )
     else:
         logger.info(
@@ -1078,6 +1104,7 @@ def combine_videos(
             threads=threads,
             output_dir=output_dir,
             max_duration=audio_duration,
+            video_filter=shared_grade_filter,
         )
 
     # Per-clip metadata for project.json — id/timeline position assigned here (not earlier),
@@ -1148,12 +1175,21 @@ def recombine_clips(
     transition_value = getattr(
         params.video_transition_mode, "value", params.video_transition_mode
     )
+    # The shared grade (roadmap Phase 4 step 2) is applied at the concat step, not baked into
+    # individual clip files — this rebuild needs to re-apply it itself to stay visually
+    # consistent with the original render, same as it re-applies the transition mode.
+    shared_grade_filter = (
+        ffmpeg_filters.build_shared_grade_filter()
+        if getattr(params, "video_color_grade_enabled", True)
+        else ""
+    )
     if transition_value in (None, VideoTransitionMode.none.value) or len(clip_file_paths) < 2:
         concat_video_clips_with_ffmpeg(
             clip_files=clip_file_paths,
             output_file=combined_path,
             threads=threads,
             output_dir=exports_dir,
+            video_filter=shared_grade_filter,
         )
     else:
         clip_durations = []
@@ -1169,6 +1205,7 @@ def recombine_clips(
             output_file=combined_path,
             threads=threads,
             output_dir=exports_dir,
+            video_filter=shared_grade_filter,
         )
 
     export_path = os.path.join(exports_dir, f"final_v{export_version}.mp4")

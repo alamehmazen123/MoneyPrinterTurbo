@@ -171,6 +171,55 @@ def build_xfade_filter_complex(
     return ";".join(parts), "vout"
 
 
+def append_output_filter(
+    filter_complex: str, output_label: str, extra_filter: str
+) -> Tuple[str, str]:
+    """Chains one more filter stage onto an existing filter_complex graph's final output label
+    (e.g. build_xfade_filter_complex's own return value), producing a new final label. Reused by
+    Phase 4's shared grade — applied once at the concat step rather than per clip, so it's one
+    extra stage on whichever label the graph already ends on, xfade or the trivial single-clip
+    passthrough alike. extra_filter is a plain filter chain like "eq=...,curves=..." with no
+    brackets of its own; a falsy extra_filter returns the input unchanged.
+    """
+    if not extra_filter:
+        return filter_complex, output_label
+    new_label = f"{output_label}_graded"
+    return f"{filter_complex};[{output_label}]{extra_filter}[{new_label}]", new_label
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 step 2: shared grade + grain, applied once on the assembled output (not per clip) —
+# step 1 (per-clip color normalization) lives in video_effects.py since it operates on raw
+# frames via MoviePy, not an ffmpeg filter string.
+# ---------------------------------------------------------------------------
+
+# Same restrained contrast/saturation/brightness values already used in this project's manual
+# ffmpeg grading pipeline for Sahel videos (see canva.md), now applied automatically to every
+# render instead of by hand.
+SHARED_GRADE_CONTRAST = 1.08
+SHARED_GRADE_SATURATION = 1.12
+SHARED_GRADE_BRIGHTNESS = 0.01
+SHARED_GRADE_CURVES_PRESET = "medium_contrast"
+# ffmpeg's noise filter uses a 0-100 strength scale; kept low so the grain reads as a subtle
+# shared "one camera" texture across clips from different sources, not visible static/dirt.
+GRAIN_STRENGTH = 6
+
+
+def build_shared_grade_filter(add_grain: bool = True) -> str:
+    """The one grade applied uniformly to the whole assembled video (as opposed to per-clip
+    normalization, which nudges each clip individually toward a shared reference first). Adding
+    a very subtle temporal grain on top is an old, cheap color-grading trick — clips from
+    different source cameras read as "one camera" far more convincingly with a shared grain pass
+    than with color-matching alone."""
+    grade = (
+        f"eq=contrast={SHARED_GRADE_CONTRAST}:saturation={SHARED_GRADE_SATURATION}:"
+        f"brightness={SHARED_GRADE_BRIGHTNESS},curves=preset={SHARED_GRADE_CURVES_PRESET}"
+    )
+    if add_grain:
+        grade += f",noise=alls={GRAIN_STRENGTH}:allf=t"
+    return grade
+
+
 # ---------------------------------------------------------------------------
 # Phase 5: audio mastering — loudness normalization, limiter, BGM ducking
 # ---------------------------------------------------------------------------

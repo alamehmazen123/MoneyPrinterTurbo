@@ -1171,6 +1171,7 @@ def generate_final_videos(
             video_cartoon_style=video_cartoon_style,
             transition_duration=getattr(params, "transition_duration", None) or 0.35,
             motion_enabled=getattr(params, "video_motion_enabled", True),
+            color_grade_enabled=getattr(params, "video_color_grade_enabled", True),
         )
 
         _progress += 50 / params.video_count / 2
@@ -1386,6 +1387,7 @@ def regenerate_clip(task_id: str, clip_id: str, new_search_term: str) -> bool:
                 temp_clip_path,
                 cartoon_style=cartoon_style_value,
                 motion_enabled=getattr(params, "video_motion_enabled", True),
+                color_grade_enabled=getattr(params, "video_color_grade_enabled", True),
             )
             if prepared is None:
                 _mark_task_failed(task_id, "edit", "failed to prepare replacement clip")
@@ -1850,6 +1852,7 @@ def apply_edit_plan(task_id: str, actions: list[dict]) -> bool:
                     temp_clip_path,
                     cartoon_style=cartoon_style_value,
                     motion_enabled=getattr(params, "video_motion_enabled", True),
+                    color_grade_enabled=getattr(params, "video_color_grade_enabled", True),
                 )
                 if prepared is None:
                     _mark_task_failed(

@@ -4287,6 +4287,21 @@ def _render_video_settings(panel, params):
                 "ui", "video_motion_enabled", params.video_motion_enabled
             )
 
+            # 颜色一致性（视频质量路线图 Phase 4）：逐片段颜色归一化 + 统一的对比度/
+            # 饱和度/颗粒调色，让来自不同素材源的片段看起来更像"同一台相机"拍摄。
+            st.session_state.setdefault(
+                "video_color_grade_enabled_checkbox",
+                _saved_ui_bool("video_color_grade_enabled", True),
+            )
+            params.video_color_grade_enabled = st.checkbox(
+                tr("Color Consistency"),
+                help=tr("Color Consistency Help"),
+                key="video_color_grade_enabled_checkbox",
+            )
+            _set_runtime_config(
+                "ui", "video_color_grade_enabled", params.video_color_grade_enabled
+            )
+
             # 卡通风格滤镜
             video_cartoon_styles = [
                 (tr("No Cartoon Effect"), VideoCartoonStyle.none.value),

@@ -482,6 +482,8 @@
     "Transition Duration": "Transition Duration",
     "Transition Duration Help": "How long each crossfade overlap between adjacent clips lasts. A real cross-dissolve, not a per-clip fade — see the Video Transition Mode setting above. Automatically shortened for clips too short to fit the full overlap.",
     "Camera Motion": "Camera Motion",
-    "Camera Motion Help": "Adds subtle cinematic movement to clips — a weighted per-clip mix of static, slow zoom, and slow pan, rather than one effect applied to every clip. Turn off for a perfectly static look."
+    "Camera Motion Help": "Adds subtle cinematic movement to clips — a weighted per-clip mix of static, slow zoom, and slow pan, rather than one effect applied to every clip. Turn off for a perfectly static look.",
+    "Color Consistency": "Color Consistency",
+    "Color Consistency Help": "Nudges each clip's color toward a shared reference and applies one restrained contrast/saturation grade with subtle grain across the whole video, so clips from different sources read as one camera instead of a visibly mismatched patchwork."
   }
 }

@@ -315,6 +315,90 @@ class TestZoomPanFrame(unittest.TestCase):
         np.testing.assert_array_equal(centered, zoomed)
 
 
+class TestColorNormalize(unittest.TestCase):
+    """sample_mean_color() / compute_color_normalize_gains() / apply_color_normalize() —
+    video-quality roadmap Release 2, Phase 4, step 1."""
+
+    def test_sample_mean_color_matches_a_flat_frame(self):
+        rgb = np.zeros((40, 60, 3), dtype=np.uint8)
+        rgb[..., 0] = 200
+        rgb[..., 1] = 100
+        rgb[..., 2] = 50
+        clip = ImageClip(rgb).with_duration(1.0)
+        self.addCleanup(clip.close)
+
+        mean_rgb = video_effects.sample_mean_color(clip)
+        self.assertEqual(mean_rgb, (200.0, 100.0, 50.0))
+
+    def test_compute_gains_pulls_toward_reference_but_clamped(self):
+        # A very dark clip (mean 20) should get pulled toward the neutral reference (128), but
+        # never further than the max_gain_delta clamp allows — a gentle nudge, not a full
+        # correct that would blow out or wash out the footage.
+        gains = video_effects.compute_color_normalize_gains((20.0, 20.0, 20.0))
+        for gain in gains:
+            self.assertLessEqual(
+                gain, 1.0 + video_effects.COLOR_NORMALIZE_MAX_GAIN_DELTA + 1e-9
+            )
+
+    def test_compute_gains_is_neutral_for_a_clip_already_at_reference(self):
+        gains = video_effects.compute_color_normalize_gains((128.0, 128.0, 128.0))
+        for gain in gains:
+            self.assertAlmostEqual(gain, 1.0)
+
+    def test_compute_gains_handles_a_pure_black_frame_without_dividing_by_zero(self):
+        gains = video_effects.compute_color_normalize_gains((0.0, 0.0, 0.0))
+        self.assertEqual(gains, (1.0, 1.0, 1.0))
+
+    def test_apply_color_normalize_is_noop_for_unit_gains(self):
+        clip = _gradient_clip()
+        self.addCleanup(clip.close)
+        result = video_effects.apply_color_normalize(clip, (1.0, 1.0, 1.0))
+        self.assertIs(result, clip)
+
+    def test_apply_color_normalize_scales_channels_and_clips_to_valid_range(self):
+        rgb = np.full((10, 10, 3), 100, dtype=np.uint8)
+        clip = ImageClip(rgb).with_duration(1.0)
+        self.addCleanup(clip.close)
+
+        boosted = video_effects.apply_color_normalize(clip, (1.1, 1.0, 0.9))
+        self.addCleanup(boosted.close)
+        frame = boosted.get_frame(0)
+
+        np.testing.assert_allclose(frame[..., 0], 110, atol=1)
+        np.testing.assert_allclose(frame[..., 1], 100, atol=1)
+        np.testing.assert_allclose(frame[..., 2], 90, atol=1)
+        self.assertEqual(frame.dtype, np.uint8)
+
+    def test_apply_color_normalize_clips_overflow_instead_of_wrapping(self):
+        rgb = np.full((10, 10, 3), 250, dtype=np.uint8)
+        clip = ImageClip(rgb).with_duration(1.0)
+        self.addCleanup(clip.close)
+
+        boosted = video_effects.apply_color_normalize(clip, (1.2, 1.0, 1.0))
+        self.addCleanup(boosted.close)
+        frame = boosted.get_frame(0)
+
+        # Naive uint8 arithmetic would wrap 250*1.2=300 around to 44 — must clip to 255 instead.
+        self.assertEqual(frame[0, 0, 0], 255)
+
+    def test_normalize_clip_color_end_to_end_pulls_a_tinted_clip_toward_neutral(self):
+        rgb = np.zeros((20, 20, 3), dtype=np.uint8)
+        rgb[..., 0] = 220  # strong red tint
+        rgb[..., 1] = 80
+        rgb[..., 2] = 80
+        clip = ImageClip(rgb).with_duration(1.0)
+        self.addCleanup(clip.close)
+
+        normalized = video_effects.normalize_clip_color(clip)
+        self.addCleanup(normalized.close)
+        frame = normalized.get_frame(0)
+
+        # Red channel was over-reference and should be pulled down; blue/green under-reference
+        # and pulled up — direction matters more than exact value given the clamp.
+        self.assertLess(int(frame[0, 0, 0]), 220)
+        self.assertGreater(int(frame[0, 0, 1]), 80)
+
+
 class TestCartoonStyle(unittest.TestCase):
     def test_schema_has_cartoon_style_members(self):
         self.assertEqual(VideoCartoonStyle.classic.value, "Classic")

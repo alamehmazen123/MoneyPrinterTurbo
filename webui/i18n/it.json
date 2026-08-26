@@ -417,6 +417,8 @@
     "Transition Duration": "Durata Transizione",
     "Transition Duration Help": "Per quanto tempo dura la sovrapposizione in dissolvenza incrociata tra clip adiacenti. Una vera dissolvenza incrociata, non una dissolvenza per clip — vedi l'impostazione Modalità Transizione Video sopra. Accorciata automaticamente se una clip è troppo breve per la sovrapposizione completa.",
     "Camera Motion": "Movimento della telecamera",
-    "Camera Motion Help": "Aggiunge un sottile movimento cinematografico alle clip: un mix ponderato per clip tra statico, zoom lento e panoramica lenta, invece di un unico effetto applicato a tutte le clip. Disattiva per un'immagine completamente statica."
+    "Camera Motion Help": "Aggiunge un sottile movimento cinematografico alle clip: un mix ponderato per clip tra statico, zoom lento e panoramica lenta, invece di un unico effetto applicato a tutte le clip. Disattiva per un'immagine completamente statica.",
+    "Color Consistency": "Coerenza cromatica",
+    "Color Consistency Help": "Avvicina delicatamente il colore di ogni clip a un riferimento comune e applica una gradazione di contrasto/saturazione contenuta con una grana sottile su tutto il video, così le clip da fonti diverse sembrano riprese con la stessa fotocamera invece di un accostamento visibilmente disomogeneo."
   }
 }

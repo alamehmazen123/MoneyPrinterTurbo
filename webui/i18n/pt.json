@@ -417,6 +417,8 @@
     "Transition Duration": "Duração da Transição",
     "Transition Duration Help": "Por quanto tempo dura a sobreposição de fusão cruzada entre clipes adjacentes. Uma fusão cruzada real, não um fade por clipe — veja a configuração Modo de Transição de Vídeo acima. Encurtada automaticamente se um clipe for curto demais para a sobreposição completa.",
     "Camera Motion": "Movimento de Câmera",
-    "Camera Motion Help": "Adiciona um movimento cinematográfico sutil aos clipes — uma mistura ponderada por clipe entre estático, zoom lento e panorâmica lenta, em vez de um único efeito aplicado a todos os clipes. Desative para uma imagem totalmente estática."
+    "Camera Motion Help": "Adiciona um movimento cinematográfico sutil aos clipes — uma mistura ponderada por clipe entre estático, zoom lento e panorâmica lenta, em vez de um único efeito aplicado a todos os clipes. Desative para uma imagem totalmente estática.",
+    "Color Consistency": "Consistência de Cor",
+    "Color Consistency Help": "Ajusta sutilmente a cor de cada clipe em direção a uma referência comum e aplica uma gradação de contraste/saturação discreta com granulação sutil em todo o vídeo, para que clipes de fontes diferentes pareçam de uma única câmera em vez de uma colagem visivelmente desigual."
   }
 }

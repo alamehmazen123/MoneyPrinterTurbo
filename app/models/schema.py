@@ -103,6 +103,11 @@ class VideoParams(BaseModel):
     # recognizable "AI video" tell, so this stays a subtle, mostly-static mix rather than a
     # single uniform effect — on by default like the other Release 1/2 rendering-quality passes.
     video_motion_enabled: bool = True
+    # Color consistency (video-quality roadmap Phase 4): per-clip color normalization (nudges
+    # each clip's own mean color toward a shared neutral reference) plus one shared contrast/
+    # saturation/grain grade applied across the whole assembled video — see
+    # video_effects.normalize_clip_color and ffmpeg_filters.build_shared_grade_filter.
+    video_color_grade_enabled: bool = True
     video_cartoon_style: Optional[VideoCartoonStyle] = None
     video_clip_duration: int = Field(default=5, ge=1)
     video_clip_speed: Optional[float] = 1.0

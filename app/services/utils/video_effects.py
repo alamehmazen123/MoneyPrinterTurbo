@@ -1,5 +1,5 @@
 import random
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -248,6 +248,69 @@ def apply_camera_motion(clip: Clip, motion: str, rng: Optional[random.Random] = 
         )
 
     return clip.transform(pan_effect)
+
+
+# ---------------------------------------------------------------------------
+# Per-clip color normalization (video-quality roadmap Release 2, Phase 4, step 1)
+#
+# Different stock clips carry different native white balance/exposure. This nudges each clip's
+# mean color toward a shared neutral reference — a gentle, clamped correction, not a full
+# color-match — so consecutive clips read as more visually consistent. Step 2 (the shared
+# contrast/saturation/grain grade applied once across the whole assembled video) lives in
+# ffmpeg_filters.build_shared_grade_filter, since that one runs as a real ffmpeg filter at the
+# concat step rather than per-clip through MoviePy.
+# ---------------------------------------------------------------------------
+
+COLOR_NORMALIZE_REFERENCE_RGB = (128.0, 128.0, 128.0)
+# Clamped to a gentle nudge (+/-12%) rather than a full correction — a clip's own color
+# character (a warm sunset shot, a cool overcast shot) should survive, just be pulled a little
+# closer to its neighbors rather than flattened to neutral gray.
+COLOR_NORMALIZE_MAX_GAIN_DELTA = 0.12
+
+
+def sample_mean_color(clip: Clip) -> Tuple[float, float, float]:
+    """Mean R/G/B (0-255) of a representative frame — the clip's midpoint, since the first/last
+    frames are more likely to already be under a crossfade or camera-motion edge effect."""
+    frame = clip.get_frame(clip.duration / 2)
+    means = frame.reshape(-1, frame.shape[-1])[:, :3].mean(axis=0)
+    return float(means[0]), float(means[1]), float(means[2])
+
+
+def compute_color_normalize_gains(
+    mean_rgb: Tuple[float, float, float],
+    reference_rgb: Tuple[float, float, float] = COLOR_NORMALIZE_REFERENCE_RGB,
+    max_gain_delta: float = COLOR_NORMALIZE_MAX_GAIN_DELTA,
+) -> Tuple[float, float, float]:
+    """Per-channel gain that would nudge mean_rgb toward reference_rgb, clamped to
+    [1-max_gain_delta, 1+max_gain_delta]."""
+    gains = []
+    for mean, reference in zip(mean_rgb, reference_rgb):
+        if mean <= 1e-6:
+            gains.append(1.0)
+            continue
+        raw_gain = reference / mean
+        gains.append(min(1 + max_gain_delta, max(1 - max_gain_delta, raw_gain)))
+    return gains[0], gains[1], gains[2]
+
+
+def apply_color_normalize(clip: Clip, gains: Tuple[float, float, float]) -> Clip:
+    """Applies per-channel gains (r, g, b) computed by compute_color_normalize_gains. All-1.0
+    gains (nothing to correct) return the clip unchanged rather than adding a no-op transform."""
+    if gains == (1.0, 1.0, 1.0):
+        return clip
+    channel_gains = np.array(gains, dtype=np.float32)
+
+    def normalize_frame(get_frame, t):
+        frame = get_frame(t).astype(np.float32)
+        frame[..., :3] *= channel_gains
+        return np.clip(frame, 0, 255).astype(np.uint8)
+
+    return clip.transform(normalize_frame)
+
+
+def normalize_clip_color(clip: Clip) -> Clip:
+    """Convenience entry point combining sample -> compute -> apply for one clip."""
+    return apply_color_normalize(clip, compute_color_normalize_gains(sample_mean_color(clip)))
 
 
 # ---------------------------------------------------------------------------

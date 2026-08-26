@@ -417,6 +417,8 @@
     "Transition Duration": "Geçiş Süresi",
     "Transition Duration Help": "Bitişik klipler arasındaki çapraz geçiş örtüşmesinin ne kadar süreceği. Klip başına solma değil, gerçek bir çapraz geçiş — yukarıdaki Video Geçiş Modu ayarına bakın. Bir klip tam örtüşme için çok kısaysa otomatik olarak kısaltılır.",
     "Camera Motion": "Kamera Hareketi",
-    "Camera Motion Help": "Kliplere ince bir sinematik hareket ekler — tüm kliplere aynı efekti uygulamak yerine, klip başına ağırlıklı bir durağan/yavaş yakınlaştırma/yavaş kaydırma karışımı. Tamamen durağan bir görünüm için kapatın."
+    "Camera Motion Help": "Kliplere ince bir sinematik hareket ekler — tüm kliplere aynı efekti uygulamak yerine, klip başına ağırlıklı bir durağan/yavaş yakınlaştırma/yavaş kaydırma karışımı. Tamamen durağan bir görünüm için kapatın.",
+    "Color Consistency": "Renk Tutarlılığı",
+    "Color Consistency Help": "Her klibin rengini ortak bir referansa doğru hafifçe kaydırır ve tüm video boyunca ince bir tane efektiyle ölçülü bir kontrast/doygunluk düzenlemesi uygular; böylece farklı kaynaklardan gelen klipler belirgin bir uyumsuzluk yerine tek bir kamerayla çekilmiş gibi görünür."
   }
 }

@@ -417,6 +417,8 @@
     "Transition Duration": "Durasi Transisi",
     "Transition Duration Help": "Berapa lama overlap crossfade antara klip yang berdekatan berlangsung. Crossfade sungguhan, bukan fade per klip — lihat pengaturan Mode Transisi Video di atas. Otomatis dipersingkat jika sebuah klip terlalu pendek untuk overlap penuh.",
     "Camera Motion": "Gerakan Kamera",
-    "Camera Motion Help": "Menambahkan gerakan sinematik halus ke klip — campuran berbobot per klip antara statis, zoom lambat, dan pan lambat, alih-alih satu efek yang diterapkan ke semua klip. Nonaktifkan untuk tampilan yang benar-benar statis."
+    "Camera Motion Help": "Menambahkan gerakan sinematik halus ke klip — campuran berbobot per klip antara statis, zoom lambat, dan pan lambat, alih-alih satu efek yang diterapkan ke semua klip. Nonaktifkan untuk tampilan yang benar-benar statis.",
+    "Color Consistency": "Konsistensi Warna",
+    "Color Consistency Help": "Menyesuaikan warna tiap klip secara halus ke referensi bersama dan menerapkan grading kontras/saturasi yang terkendali dengan grain halus di seluruh video, sehingga klip dari sumber berbeda terlihat seperti dari satu kamera, bukan tambalan yang jelas berbeda."
   }
 }

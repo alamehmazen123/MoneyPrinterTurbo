@@ -129,6 +129,46 @@ class TestBuildXfadeFilterComplex(unittest.TestCase):
             self.assertRegex(clause, pattern)
 
 
+class TestAppendOutputFilter(unittest.TestCase):
+    def test_falsy_extra_filter_returns_input_unchanged(self):
+        graph, label = ff.append_output_filter("[0:v]null[vout]", "vout", "")
+        self.assertEqual(graph, "[0:v]null[vout]")
+        self.assertEqual(label, "vout")
+
+    def test_chains_extra_filter_onto_final_label(self):
+        graph, label = ff.append_output_filter(
+            "[0:v][1:v]xfade=transition=fade:duration=0.350:offset=3.650[vout]",
+            "vout",
+            "eq=contrast=1.08",
+        )
+        self.assertEqual(label, "vout_graded")
+        self.assertIn(";[vout]eq=contrast=1.08[vout_graded]", graph)
+        # Original graph content must survive untouched, just extended.
+        self.assertTrue(
+            graph.startswith(
+                "[0:v][1:v]xfade=transition=fade:duration=0.350:offset=3.650[vout]"
+            )
+        )
+
+    def test_new_label_never_collides_with_the_original(self):
+        _graph, label = ff.append_output_filter("[0:v]null[vout]", "vout", "eq=contrast=1.1")
+        self.assertNotEqual(label, "vout")
+
+
+class TestBuildSharedGradeFilter(unittest.TestCase):
+    def test_includes_the_canva_md_grade_values(self):
+        filter_string = ff.build_shared_grade_filter()
+        self.assertIn(f"contrast={ff.SHARED_GRADE_CONTRAST}", filter_string)
+        self.assertIn(f"saturation={ff.SHARED_GRADE_SATURATION}", filter_string)
+        self.assertIn(f"curves=preset={ff.SHARED_GRADE_CURVES_PRESET}", filter_string)
+
+    def test_grain_included_by_default_and_omittable(self):
+        with_grain = ff.build_shared_grade_filter()
+        without_grain = ff.build_shared_grade_filter(add_grain=False)
+        self.assertIn("noise=alls=", with_grain)
+        self.assertNotIn("noise=", without_grain)
+
+
 class TestLoudnormMeasurement(unittest.TestCase):
     _REAL_FFMPEG_STDERR = """
 frame=  132 fps=0.0 q=-0.0 size=N/A time=00:00:03.00 bitrate=N/A speed=43.4x
