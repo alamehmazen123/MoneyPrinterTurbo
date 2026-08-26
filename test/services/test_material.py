@@ -1698,7 +1698,7 @@ class TestFetchCanvaImages(unittest.TestCase):
             lambda: __import__("shutil").rmtree(self.temp_dir, ignore_errors=True)
         )
 
-    def _image_item(self, asset_id, name="Logo"):
+    def _image_item(self, asset_id, name="Photo"):
         return {
             "type": "image",
             "image": {
@@ -1725,21 +1725,51 @@ class TestFetchCanvaImages(unittest.TestCase):
                 },
             ),
             patch.object(
-                material.canva_service, "download_thumbnail", return_value=b"fake-bytes"
-            ) as download,
+                material.canva_service,
+                "export_asset_full_resolution",
+                return_value=b"fake-bytes",
+            ) as export,
         ):
             result = material.fetch_canva_images("task-1", count=2)
 
         # count 起限流作用：即使一次列表返回了 3 张图片，也只下载并保存前 2 张。
         self.assertEqual(len(result), 2)
-        self.assertEqual(download.call_count, 2)
+        self.assertEqual(export.call_count, 2)
         for material_info in result:
             self.assertEqual(material_info.provider, "canva")
             self.assertTrue(os.path.isfile(os.path.join(self.temp_dir, material_info.url)))
 
-    def test_skips_images_that_fail_to_download_without_raising(self):
-        def _download_thumbnail(url):
-            if "bad" in url:
+    def test_skips_images_named_as_logos(self):
+        """canva.md: no deliberate logo placement in generated video content — a logo sitting
+        in the source material folder must not get pulled in as ordinary B-roll."""
+        with (
+            patch.object(material.canva_service, "is_connected", return_value=True),
+            patch.object(material.utils, "storage_dir", return_value=self.temp_dir),
+            patch.object(
+                material.canva_service,
+                "list_folder_items",
+                return_value={
+                    "items": [
+                        self._image_item("logo1", name="Hospital Logo"),
+                        self._image_item("good1", name="Waiting Room"),
+                    ],
+                },
+            ),
+            patch.object(
+                material.canva_service,
+                "export_asset_full_resolution",
+                return_value=b"fake-bytes",
+            ) as export,
+        ):
+            result = material.fetch_canva_images("task-1", count=5)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].source_info["asset_id"], "good1")
+        export.assert_called_once_with("good1", 1080, 1920)
+
+    def test_skips_images_that_fail_to_export_without_raising(self):
+        def _export_full_resolution(asset_id, width, height):
+            if asset_id == "bad1":
                 raise material.canva_service.CanvaError("boom")
             return b"fake-bytes"
 
@@ -1750,23 +1780,13 @@ class TestFetchCanvaImages(unittest.TestCase):
                 material.canva_service,
                 "list_folder_items",
                 return_value={
-                    "items": [
-                        {
-                            "type": "image",
-                            "image": {
-                                "id": "bad1",
-                                "name": "Bad",
-                                "thumbnail": {"url": "https://canva.example/thumb/bad1"},
-                            },
-                        },
-                        self._image_item("good1"),
-                    ],
+                    "items": [self._image_item("bad1"), self._image_item("good1")],
                 },
             ),
             patch.object(
                 material.canva_service,
-                "download_thumbnail",
-                side_effect=_download_thumbnail,
+                "export_asset_full_resolution",
+                side_effect=_export_full_resolution,
             ),
         ):
             result = material.fetch_canva_images("task-1", count=5)
@@ -1787,7 +1807,9 @@ class TestFetchCanvaImages(unittest.TestCase):
                 material.canva_service, "list_folder_items", side_effect=pages
             ) as list_items,
             patch.object(
-                material.canva_service, "download_thumbnail", return_value=b"fake-bytes"
+                material.canva_service,
+                "export_asset_full_resolution",
+                return_value=b"fake-bytes",
             ),
         ):
             result = material.fetch_canva_images("task-1", count=2)
@@ -1795,6 +1817,27 @@ class TestFetchCanvaImages(unittest.TestCase):
         self.assertEqual(len(result), 2)
         self.assertEqual(list_items.call_count, 2)
         self.assertEqual(list_items.call_args_list[1].kwargs["continuation"], "page-2")
+
+    def test_exports_at_the_requested_video_aspect_resolution(self):
+        with (
+            patch.object(material.canva_service, "is_connected", return_value=True),
+            patch.object(material.utils, "storage_dir", return_value=self.temp_dir),
+            patch.object(
+                material.canva_service,
+                "list_folder_items",
+                return_value={"items": [self._image_item("a1")]},
+            ),
+            patch.object(
+                material.canva_service,
+                "export_asset_full_resolution",
+                return_value=b"fake-bytes",
+            ) as export,
+        ):
+            material.fetch_canva_images(
+                "task-1", count=1, video_aspect=material.VideoAspect.landscape
+            )
+
+        export.assert_called_once_with("a1", 1920, 1080)
 
 
 if __name__ == "__main__":

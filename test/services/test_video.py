@@ -1524,5 +1524,43 @@ class TestMaterialResolutionTolerance(unittest.TestCase):
         self.assertFalse(vd.is_material_resolution_acceptable(320, 240))
 
 
+class TestCoverResizeDimensions(unittest.TestCase):
+    """_cover_resize_dimensions() — the "fill the frame, crop the overflow" sizing used by
+    _prepare_clip_for_slot instead of the old "fit inside, pad with black bars" behavior (video
+    quality roadmap Phase 2). The property that matters: the result must always cover the
+    target on both axes, never leave room that would need padding."""
+
+    def _assert_covers(self, clip_w, clip_h, target_w, target_h):
+        new_w, new_h = vd._cover_resize_dimensions(clip_w, clip_h, target_w, target_h)
+        self.assertGreaterEqual(new_w, target_w)
+        self.assertGreaterEqual(new_h, target_h)
+        return new_w, new_h
+
+    def test_landscape_clip_into_portrait_target_covers_both_axes(self):
+        # A 16:9 clip (e.g. 1920x1080) dropped into a 9:16 target (1080x1920) — the classic
+        # case that used to produce huge black bars top and bottom under "contain".
+        new_w, new_h = self._assert_covers(1920, 1080, 1080, 1920)
+        # Covering a portrait target with a landscape source means scaling by height and
+        # letting width overflow far past the target — not the old contain behavior (which
+        # would have scaled by width down to 1080x607).
+        self.assertGreater(new_w, 1080)
+        self.assertEqual(new_h, 1920)
+
+    def test_portrait_clip_into_landscape_target_covers_both_axes(self):
+        new_w, new_h = self._assert_covers(1080, 1920, 1920, 1080)
+        self.assertEqual(new_w, 1920)
+        self.assertGreater(new_h, 1080)
+
+    def test_matching_aspect_ratio_scales_exactly_to_target(self):
+        new_w, new_h = self._assert_covers(1280, 720, 1920, 1080)
+        self.assertEqual((new_w, new_h), (1920, 1080))
+
+    def test_slightly_off_aspect_ratio_still_covers(self):
+        # WhatsApp-recompressed near-9:16 footage (478x850) is a real case this pipeline
+        # already special-cases elsewhere (see TestMaterialResolutionTolerance above) — cover
+        # sizing must handle a near-but-not-exact aspect ratio without underfilling either axis.
+        self._assert_covers(478, 850, 1080, 1920)
+
+
 if __name__ == "__main__":
     unittest.main()

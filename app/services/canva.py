@@ -43,9 +43,15 @@ TOKEN_URL = "https://api.canva.com/auth/v1/oauth/token"
 API_BASE = "https://api.canva.com/rest"
 DEFAULT_REDIRECT_URI = "http://127.0.0.1:8080/api/v1/canva/callback"
 
-# Least-privilege set matching exactly what this module does: browse+upload assets,
-# read folders to browse them, and show which account is connected.
-SCOPES = "asset:read asset:write folder:read profile:read"
+# Least-privilege set matching exactly what this module does: browse+upload assets, read
+# folders to browse them, show which account is connected, and (design:content:write)
+# create the throwaway per-image designs export_asset_full_resolution() needs to get a
+# real-resolution download of a content-library asset — the folder-listing endpoint only
+# ever returns a thumbnail, see that function's docstring.
+SCOPES = (
+    "asset:read asset:write folder:read profile:read "
+    "design:content:write design:content:read"
+)
 
 # Canva's published per-request limits for the asset-uploads endpoint.
 MAX_IMAGE_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -420,18 +426,157 @@ def list_folder_items(
     return response.json()
 
 
-def download_thumbnail(url: str) -> bytes:
-    """Downloads a Canva-hosted thumbnail from a pre-signed URL returned by the folder listing
-    API. Thumbnail resolution only — the Connect API doesn't expose a full-resolution original
-    download for content-library assets, so this is what "pulling in a brand logo" actually
-    fetches."""
+def _download_presigned_url(url: str, what: str) -> bytes:
+    """Pre-signed Canva download URLs (thumbnails, export outputs) need no auth header of
+    their own — the signature in the URL is the credential."""
     try:
         response = requests.get(url, timeout=_request_timeout(), verify=_tls_verify())
     except requests.RequestException as exc:
-        raise CanvaError(f"failed to download the Canva thumbnail: {exc}") from exc
+        raise CanvaError(f"failed to download the Canva {what}: {exc}") from exc
     if not response.ok:
-        raise CanvaError(f"failed to download the Canva thumbnail ({response.status_code})")
+        raise CanvaError(f"failed to download the Canva {what} ({response.status_code})")
     return response.content
+
+
+def download_thumbnail(url: str) -> bytes:
+    """Downloads a Canva-hosted thumbnail from a pre-signed URL returned by the folder listing
+    API. Thumbnail resolution only — the Connect API doesn't expose a full-resolution original
+    download for content-library assets directly; see export_asset_full_resolution() for the
+    workaround (wrap the asset in a throwaway design, then export that design)."""
+    return _download_presigned_url(url, "thumbnail")
+
+
+# ---------------------------------------------------------------------------
+# Full-resolution export workaround (see module docstring / canva.md)
+#
+# The folder-listing endpoint above only ever returns thumbnail URLs for content-library
+# assets — confirmed against Canva's OpenAPI spec, not a gap in this code. The one path that
+# *does* return full resolution is: wrap the asset in a design, then export that design.
+# Each call here is one extra design created (and left behind — Canva has no "delete design"
+# endpoint in the Connect API to clean these up) per image pulled in as material.
+# ---------------------------------------------------------------------------
+
+
+_RATE_LIMIT_MAX_ATTEMPTS = 3
+_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 3
+
+
+def _post_with_rate_limit_retry(url: str, **kwargs) -> requests.Response:
+    """POSTs with a bounded retry on 429 — fetch_canva_images() creates one throwaway design
+    per material image in a tight loop and Canva's createDesign endpoint has a per-second
+    limit, so hitting 429 under normal use here is expected, not exceptional. Honors
+    Retry-After when Canva sends one; otherwise waits a fixed short interval. Gives up and
+    returns the last (still-429) response after _RATE_LIMIT_MAX_ATTEMPTS — the caller's
+    existing response.ok check turns that into a normal CanvaError."""
+    for attempt in range(_RATE_LIMIT_MAX_ATTEMPTS):
+        try:
+            response = requests.post(url, **kwargs)
+        except requests.RequestException as exc:
+            raise CanvaError(f"failed to reach Canva: {exc}") from exc
+        if response.status_code != 429 or attempt == _RATE_LIMIT_MAX_ATTEMPTS - 1:
+            return response
+        wait_seconds = _RATE_LIMIT_DEFAULT_WAIT_SECONDS
+        try:
+            wait_seconds = max(wait_seconds, int(response.headers.get("Retry-After", 0)))
+        except ValueError:
+            pass
+        time.sleep(wait_seconds)
+    return response  # pragma: no cover - loop always returns above
+
+
+def create_design_from_asset(
+    asset_id: str, width: int, height: int, title: str = "MoneyPrinterTurbo material"
+) -> dict[str, Any]:
+    """Creates a single-page custom-size Canva design whose only content is the given image
+    asset, filling the page. This is the Connect API's documented way to get a design_id for
+    an existing content-library asset without re-uploading it."""
+    response = _post_with_rate_limit_retry(
+        f"{API_BASE}/v1/designs",
+        headers=_auth_headers(),
+        json={
+            "design_type": {"type": "custom", "width": width, "height": height},
+            "asset_id": asset_id,
+            "title": title[:50],
+        },
+        timeout=_request_timeout(),
+        verify=_tls_verify(),
+    )
+    if not response.ok:
+        raise CanvaError(
+            f"failed to create a Canva design from asset {asset_id} "
+            f"({response.status_code}): {_safe_response_error(response)}"
+        )
+    return (response.json() or {}).get("design") or {}
+
+
+def _start_export(design_id: str, width: int, height: int) -> str:
+    response = _post_with_rate_limit_retry(
+        f"{API_BASE}/v1/exports",
+        headers=_auth_headers(),
+        json={
+            "design_id": design_id,
+            "format": {"type": "png", "width": width, "height": height},
+        },
+        timeout=_request_timeout(),
+        verify=_tls_verify(),
+    )
+    if not response.ok:
+        raise CanvaError(
+            f"failed to start Canva export for design {design_id} "
+            f"({response.status_code}): {_safe_response_error(response)}"
+        )
+    job_id = ((response.json() or {}).get("job") or {}).get("id")
+    if not job_id:
+        raise CanvaError("Canva did not return an export job id")
+    return job_id
+
+
+def _get_export_job(export_id: str) -> dict:
+    try:
+        response = requests.get(
+            f"{API_BASE}/v1/exports/{export_id}",
+            headers=_auth_headers(),
+            timeout=_request_timeout(),
+            verify=_tls_verify(),
+        )
+    except requests.RequestException as exc:
+        raise CanvaError(f"failed to reach Canva: {exc}") from exc
+    if not response.ok:
+        raise CanvaError(
+            f"failed to check the Canva export job ({response.status_code}): "
+            f"{_safe_response_error(response)}"
+        )
+    return (response.json() or {}).get("job") or {}
+
+
+def export_asset_full_resolution(asset_id: str, width: int, height: int) -> bytes:
+    """Works around the thumbnail-only limitation above: wraps `asset_id` in a throwaway
+    design sized width x height, exports that design as PNG, waits for the async export job,
+    and returns the resulting full-resolution image bytes. Raises CanvaError on any failure
+    (design creation, export start, export failure, or timeout) — callers already treat a
+    per-image CanvaError as skip-and-continue (see material.fetch_canva_images)."""
+    design = create_design_from_asset(asset_id, width, height)
+    design_id = design.get("id")
+    if not design_id:
+        raise CanvaError(f"Canva did not return a design id for asset {asset_id}")
+
+    export_id = _start_export(design_id, width, height)
+
+    deadline = time.time() + _ASSET_UPLOAD_POLL_TIMEOUT_SECONDS
+    while True:
+        job = _get_export_job(export_id)
+        status = job.get("status")
+        if status == "success":
+            urls = job.get("urls") or []
+            if not urls:
+                raise CanvaError(f"Canva export job {export_id} succeeded with no urls")
+            return _download_presigned_url(urls[0], "export")
+        if status == "failed":
+            error_message = (job.get("error") or {}).get("message", "unknown error")
+            raise CanvaError(f"Canva export job failed: {error_message}")
+        if time.time() > deadline:
+            raise CanvaError("timed out waiting for Canva to finish the export")
+        time.sleep(_ASSET_UPLOAD_POLL_INTERVAL_SECONDS)
 
 
 # ---------------------------------------------------------------------------

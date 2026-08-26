@@ -1355,25 +1355,37 @@ def fetch_single_replacement_clip(
     return {"local_path": saved_video_path, "source_record": source_record}
 
 
-def fetch_canva_images(task_id: str, count: int) -> List[MaterialInfo]:
-    """Pulls up to `count` images out of the connected Canva account's top-level folder and
-    saves them into storage/local_videos/ — the same directory "local" video_source materials
-    already live in — so the caller can hand the result straight to
-    video.preprocess_video() and get identical Ken-Burns-style image-to-clip treatment,
-    without a second image pipeline to maintain.
+def fetch_canva_images(
+    task_id: str, count: int, video_aspect: VideoAspect = VideoAspect.portrait
+) -> List[MaterialInfo]:
+    """Pulls up to `count` images out of a connected Canva account's folder and saves them
+    into storage/local_videos/ — the same directory "local" video_source materials already
+    live in — so the caller can hand the result straight to video.preprocess_video() and get
+    identical Ken-Burns-style image-to-clip treatment, without a second image pipeline to
+    maintain.
 
-    Thumbnail resolution only (see canva.py's module docstring: the Connect API doesn't expose
-    a full-resolution download for content-library assets) and images only — the API's folder
-    listing never returns video items at all.
+    Full resolution, not thumbnail: the folder-listing API only ever returns a thumbnail URL
+    for a content-library asset (~200px, well under preprocess_video's 480x480 floor — this
+    silently produced zero usable materials before this was added, see canva.md), so each
+    image is instead run through canva.export_asset_full_resolution(), which wraps the asset
+    in a throwaway design sized to video_aspect and exports that design as PNG. Images only —
+    the folder-listing API's item_types never includes video.
 
     Raises canva.CanvaError if Canva isn't connected/configured (the caller decides whether
     that's fatal for the current video_source). Returns fewer than `count` items, never more,
     if the account doesn't have enough images; never raises for an individual image that fails
-    to download — those are skipped and logged, matching this module's existing
-    "a failed search/download degrades, doesn't crash the task" philosophy.
+    to export — those are skipped and logged, matching this module's existing "a failed
+    search/download degrades, doesn't crash the task" philosophy.
     """
+    export_width, export_height = VideoAspect(video_aspect).to_resolution()
     if not canva_service.is_connected():
         raise canva_service.CanvaNotConnectedError("Canva is not connected")
+
+    # Defaults to the account root, but this project points it at a specific curated
+    # folder (config.canva.material_folder_id) instead — see canva.md: material sourced
+    # from Canva isn't topic-matched the way Pexels search is, it's just "whatever's in
+    # this folder", so which folder matters a lot.
+    folder_id = str(config.canva.get("material_folder_id", "") or "root").strip() or "root"
 
     local_videos_dir = utils.storage_dir("local_videos", create=True)
     materials: List[MaterialInfo] = []
@@ -1383,7 +1395,7 @@ def fetch_canva_images(task_id: str, count: int) -> List[MaterialInfo]:
     while len(materials) < count:
         try:
             page = canva_service.list_folder_items(
-                folder_id="root",
+                folder_id=folder_id,
                 item_types=("image",),
                 limit=min(100, count * 2),
                 continuation=continuation,
@@ -1401,13 +1413,21 @@ def fetch_canva_images(task_id: str, count: int) -> List[MaterialInfo]:
             if not isinstance(image, dict):
                 continue
             asset_id = image.get("id")
-            thumbnail_url = (image.get("thumbnail") or {}).get("url")
-            if not asset_id or not thumbnail_url or asset_id in seen_asset_ids:
+            if not asset_id or asset_id in seen_asset_ids:
+                continue
+            # canva.md: no deliberate logo placement in generated videos. A logo file
+            # sitting in the source folder would otherwise get pulled in as ordinary
+            # B-roll and Ken-Burns'd across the full frame — skip anything logo-named.
+            image_name = str(image.get("name") or "")
+            if "logo" in image_name.lower():
+                logger.debug(f"skip Canva image material (logo): name={image_name}")
                 continue
             seen_asset_ids.add(asset_id)
 
             try:
-                image_bytes = canva_service.download_thumbnail(thumbnail_url)
+                image_bytes = canva_service.export_asset_full_resolution(
+                    asset_id, export_width, export_height
+                )
             except canva_service.CanvaError as exc:
                 logger.warning(
                     f"skip Canva image material: asset_id={asset_id}, error={exc}"

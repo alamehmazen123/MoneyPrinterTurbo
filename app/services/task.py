@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -719,6 +720,7 @@ def _gather_layered_materials(
             preprocessed = video.preprocess_video(
                 materials=params.video_materials,
                 clip_duration=params.video_clip_duration,
+                video_aspect=params.video_aspect,
             )
             layer_paths = [material_info.url for material_info in preprocessed]
             layer_duration = _probe_local_materials_duration(layer_paths)
@@ -728,13 +730,15 @@ def _gather_layered_materials(
             )
             try:
                 canva_materials = material.fetch_canva_images(
-                    task_id, count=image_count
+                    task_id, count=image_count, video_aspect=params.video_aspect
                 )
             except canva_service.CanvaError as exc:
                 logger.warning(f"skipping Canva material layer: {exc}")
                 canva_materials = []
             preprocessed = video.preprocess_video(
-                materials=canva_materials, clip_duration=params.video_clip_duration
+                materials=canva_materials,
+                clip_duration=params.video_clip_duration,
+                video_aspect=params.video_aspect,
             )
             layer_paths = [material_info.url for material_info in preprocessed]
             layer_duration = _probe_local_materials_duration(layer_paths)
@@ -783,7 +787,9 @@ def get_video_materials(
     if params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
         materials = video.preprocess_video(
-            materials=params.video_materials, clip_duration=params.video_clip_duration
+            materials=params.video_materials,
+            clip_duration=params.video_clip_duration,
+            video_aspect=params.video_aspect,
         )
         if not materials:
             _mark_task_failed(
@@ -796,7 +802,9 @@ def get_video_materials(
     elif params.video_source == "pexels_and_local":
         logger.info("\n\n## preprocess local materials")
         local_materials = video.preprocess_video(
-            materials=params.video_materials, clip_duration=params.video_clip_duration
+            materials=params.video_materials,
+            clip_duration=params.video_clip_duration,
+            video_aspect=params.video_aspect,
         )
         local_paths = [material_info.url for material_info in local_materials]
         local_duration = _probe_local_materials_duration(local_paths)
@@ -1032,6 +1040,75 @@ def _record_loomloom_run_reference(
     return None
 
 
+def _append_hospital_closing_clip(video_path: str, video_aspect: VideoAspect) -> None:
+    """Appends the real Sahel main-entrance clip as a closing shot, in place, for any video
+    that drew material from the Hospital Canva folder — canva.md/script.md: every
+    medical-subject video should end on this shot. Video-only append (the closing clip gets
+    a silent track so ffmpeg's concat filter has an audio stream to match) — narration has
+    already finished by this point, so no voice-over is expected over it.
+
+    Best-effort and non-fatal, same philosophy as _deliver_generated_video: this runs after
+    the video has already been successfully generated, so a missing source file or an ffmpeg
+    failure here must not surface as a task failure.
+    """
+    closing_clip_path = str(config.canva.get("closing_clip_path", "") or "").strip()
+    if not closing_clip_path:
+        return
+    if not os.path.isfile(closing_clip_path):
+        logger.warning(f"configured closing_clip_path does not exist: {closing_clip_path}")
+        return
+
+    ffmpeg_binary = utils.get_ffmpeg_binary()
+    width, height = VideoAspect(video_aspect).to_resolution()
+    task_dir = os.path.dirname(video_path)
+    closing_segment_path = os.path.join(task_dir, "_closing_segment.mp4")
+    appended_path = os.path.join(task_dir, "_with_closing.mp4")
+
+    try:
+        # Trim/scale/crop the entrance clip to match, with a silent track so the concat
+        # filter below has an audio stream to line up against.
+        subprocess.run(
+            [
+                ffmpeg_binary, "-y",
+                "-i", closing_clip_path,
+                "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+                "-t", "5",
+                "-vf", (
+                    f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                    f"crop={width}:{height},fps=30,fade=t=in:st=0:d=0.3"
+                ),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+                closing_segment_path,
+            ],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        subprocess.run(
+            [
+                ffmpeg_binary, "-y",
+                "-i", video_path,
+                "-i", closing_segment_path,
+                "-filter_complex", "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[outv][outa]",
+                "-map", "[outv]", "-map", "[outa]",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                appended_path,
+            ],
+            capture_output=True, text=True, check=True, timeout=120,
+        )
+        shutil.move(appended_path, video_path)
+        logger.info(f"appended Sahel entrance closing clip: {video_path}")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+        logger.warning(f"failed to append hospital closing clip: {detail}")
+    finally:
+        for temp_path in (closing_segment_path, appended_path):
+            if os.path.exists(temp_path) and temp_path != video_path:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+
+
 def _deliver_generated_video(video_path: str, dest_name: str) -> None:
     """Copies a finished video into storage/generated_videos/ and, if configured,
     sends it to Telegram. Best-effort and non-fatal on purpose: this runs after the
@@ -1137,6 +1214,8 @@ def generate_final_videos(
             params=params,
             bgm_file_override=bgm_file_override,
         )
+        if "canva" in params.video_source:
+            _append_hospital_closing_clip(final_video_path, params.video_aspect)
         if (
             video_music_provider is not None
             and bgm_file_override

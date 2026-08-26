@@ -16,7 +16,6 @@ from loguru import logger
 import numpy as np
 from moviepy import (
     AudioFileClip,
-    ColorClip,
     CompositeAudioClip,
     CompositeVideoClip,
     ImageClip,
@@ -415,6 +414,32 @@ def _sanitize_image_file(image_path: str) -> str:
     return sanitized_path
 
 
+def _cover_crop_image_file(image_path: str, width: int, height: int) -> str:
+    """Resizes+center-crops an image to exactly fill width x height (cover, not contain) and
+    saves it as a normalized copy — same "re-export a clean file" shape as
+    _sanitize_image_file. Needed because ImageClip/CompositeVideoClip below don't force a
+    target size on their own: a source image whose native aspect ratio doesn't match the
+    project's video_aspect would otherwise render letterboxed (blank bars, image centered at
+    its own aspect) instead of full-bleed — this bit visibly for Canva-sourced material,
+    whose native aspect is whatever the original upload was, not necessarily 9:16."""
+    image_root, _ = os.path.splitext(image_path)
+    filled_path = f"{image_root}.filled.png"
+
+    with Image.open(image_path) as image:
+        image = image.convert("RGB")
+        src_width, src_height = image.size
+        scale = max(width / src_width, height / src_height)
+        scaled_width = max(width, round(src_width * scale))
+        scaled_height = max(height, round(src_height * scale))
+        resized = image.resize((scaled_width, scaled_height), Image.LANCZOS)
+        left = (scaled_width - width) // 2
+        top = (scaled_height - height) // 2
+        cropped = resized.crop((left, top, left + width, top + height))
+        cropped.save(filled_path)
+
+    return filled_path
+
+
 def _open_image_clip_with_fallback(image_path: str):
     # 优先直接打开原始图片；如果因为损坏元数据失败，再尝试生成无元数据副本。
     try:
@@ -542,6 +567,25 @@ def get_bgm_file(bgm_type: str = "random", bgm_file: str = ""):
     return ""
 
 
+def _cover_resize_dimensions(
+    clip_w: int, clip_h: int, target_w: int, target_h: int
+) -> Tuple[int, int]:
+    """Returns the size to resize a clip to so it *covers* target_w x target_h (fills the
+    frame, ready for a center-crop) rather than *contains* it (fits inside, needing padding).
+    The defining property callers rely on: both returned dimensions are always >= the
+    corresponding target dimension, whichever axis ends up overflowing depending on the two
+    aspect ratios."""
+    clip_ratio = clip_w / clip_h
+    target_ratio = target_w / target_h
+    if clip_ratio > target_ratio:
+        # Clip is proportionally wider than the target: scale by height so it fully covers
+        # vertically, letting width overflow off the sides.
+        scale_factor = target_h / clip_h
+    else:
+        scale_factor = target_w / clip_w
+    return round(clip_w * scale_factor), round(clip_h * scale_factor)
+
+
 def _prepare_clip_for_slot(
     subclipped_item: "SubClippedVideoClip",
     video_width: int,
@@ -579,17 +623,19 @@ def _prepare_clip_for_slot(
             if clip_ratio == video_ratio:
                 clip = clip.resized(new_size=(video_width, video_height))
             else:
-                if clip_ratio > video_ratio:
-                    scale_factor = video_width / clip_w
-                else:
-                    scale_factor = video_height / clip_h
-
-                new_width = int(clip_w * scale_factor)
-                new_height = int(clip_h * scale_factor)
-
-                background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
-                clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
-                clip = CompositeVideoClip([background, clip_resized])
+                # Cover (fill the frame, crop the overflow), not contain (fit inside, pad
+                # with black bars) — letterboxing is an immediate amateur tell for
+                # short-form video; every real editor fills the frame. Mirrors the
+                # cover-crop already used for image materials (_cover_crop_image_file).
+                new_width, new_height = _cover_resize_dimensions(
+                    clip_w, clip_h, video_width, video_height
+                )
+                clip = clip.resized(new_size=(new_width, new_height)).cropped(
+                    x_center=new_width / 2,
+                    y_center=new_height / 2,
+                    width=video_width,
+                    height=video_height,
+                )
 
         # Cartoon style is the base "look" of the clip; transitions (fade/slide/zoom) then
         # animate on top of it, so this must run before the transition dispatch below.
@@ -1563,7 +1609,12 @@ def generate_video(
         return bgm_mix_succeeded
 
 
-def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
+def preprocess_video(
+    materials: List[MaterialInfo],
+    clip_duration=4,
+    video_aspect: VideoAspect = VideoAspect.portrait,
+):
+    fill_width, fill_height = VideoAspect(video_aspect).to_resolution()
     # WebUI 在某些二次生成场景下可能传入空素材列表，这里直接返回空结果，避免抛出 NoneType 异常。
     if not materials:
         return []
@@ -1627,9 +1678,22 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
                 logger.info(f"processing image: {material_source_path}")
                 # 探测尺寸时已经打开过一次素材，这里先释放探测句柄，再重新创建用于导出的图片 clip。
                 close_clip(clip)
+                # Cover-crop to the project's aspect first — otherwise a source image whose
+                # native aspect doesn't match video_aspect renders letterboxed instead of
+                # full-bleed (see _cover_crop_image_file docstring).
+                try:
+                    filled_path = _cover_crop_image_file(
+                        material_source_path, fill_width, fill_height
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"failed to cover-crop image, using original: "
+                        f"{material_source_path}, error: {str(exc)}"
+                    )
+                    filled_path = material_source_path
                 # Create an image clip and set its duration to 3 seconds
                 clip = (
-                    ImageClip(material_source_path)
+                    ImageClip(filled_path)
                     .with_duration(clip_duration)
                     .with_position("center")
                 )

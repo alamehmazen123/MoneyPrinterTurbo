@@ -25,7 +25,33 @@ If the ask is "brand this one clip," use Canva. If the ask involves multiple cli
 
 Whenever a video/design uses stock photos or AI-generated imagery of people (staff, patients, doctors — anyone not from the hospital's own real footage), they should read as **Lebanese** — not Black, East Asian, or Caucasian-typical Western stock-photo faces. This matches the hospital's actual local demographic and avoids the generic international-stock-photo look. Applies to Canva's built-in stock/AI image sourcing (`generate-design`, stock photo search, etc.) and any other image-generation step in this project. Real footage of actual named staff is unaffected by this rule — it only governs stand-in/stock/generated people.
 
+**This rule cannot reach Pexels/Pixabay stock footage, and MoneyPrinterTurbo's `video_source` is configured accordingly.** Confirmed with a real incident (task `40e72e1a-ab27-4d1b-b8b2-ce3acab7ef6d`, 2026-08-26): every clip in that video came from Pexels via plain keyword search (`search_videos_pexels()` in [material.py](app/services/material.py)), and depicted people who didn't match this rule. The distilled casting instruction in `video_script_prompt` (see below) only reaches the **LLM writing the narration** — it has no path to the **separate clip-selection step**, and Pexels'/Pixabay's APIs have no demographic/ethnicity filter to search or filter on at all. This is not fixable by better prompting or search terms; it's a structural limit of generic global stock video. An automated "detect and reject people by perceived ethnicity" filter was considered and deliberately rejected — a different and more fraught thing than prompting a generator toward a regional look, and not reliable anyway.
+
+**Fix in place:** `config.toml`'s `video_source` is `canva_and_local`, not `canva_pexels_and_local` — Pexels and Pixabay are excluded project-wide so every people-shot comes from either real local Sahel footage (correct by construction) or Canva-generated imagery (which *does* follow the prompt-based casting instruction — confirmed working in the cataract-surgery reel). Trade-off, accepted knowingly: less footage variety — local footage is limited in what's available, Canva-sourced shots are static images with Ken Burns motion rather than real video. Don't re-add `pexels`/`pixabay` to this project's `video_source` without the user explicitly deciding to accept that risk again.
+
+## Canva material sourcing: scope and closing shot (2026-08-26)
+
+Canva material sourcing (`video_source` containing `canva`) pulls from **`config.canva.material_folder_id`** — the Hospital folder — and is **not topic-matched** (unlike Pexels search): it just returns whatever images are in that folder, regardless of what the video is actually about. Confirmed by an incident: a generic "preparing your kid for school" video (nothing to do with the hospital) came back showing a real OR surgical team photo and the actual building signage, because Canva sourcing doesn't know or care what the narration is about.
+
+**Rule: only use `canva`/`canva_and_local` for videos whose subject is actually medical/Sahel-Hospital-related.** For any other topic, use a source that doesn't touch the Hospital folder (`local` alone, or reconsider Pexels for that specific non-identifying video — see the casting-rule trade-off above).
+
+**Every medical-subject video must end on the real main entrance clip.** This is automated: `_append_hospital_closing_clip()` in [task.py](app/services/task.py) appends `config.canva.closing_clip_path` (the local copy of `main entrance.MP4` — Canva's folder-listing API can never return video items at all, confirmed multiple times, so this has to come from disk, not literally fetched from Canva) as a silent 5s closing shot, in place, whenever `"canva" in params.video_source`. Best-effort/non-fatal, same as everything else appended after a video already succeeded.
+
+**Gotcha — Canva image exports render letterboxed without a fix**: `create_design_from_asset()` places the source image into the design using Canva's default fit-to-canvas placement, which is "contain," not "cover" — a source image whose native aspect doesn't match the video's 9:16 canvas comes back with blank bars top/bottom instead of filling the frame. Fixed in `preprocess_video()` (video.py): every image material now gets cover-cropped to the project's exact `video_aspect` resolution *before* becoming an ImageClip, so this is handled regardless of source (Canva, local, or anywhere else an oddly-shaped image material could come from).
+
 ---
+
+## config.toml defaults for every video (WebUI + API)
+
+`config.toml`'s `[app]`/`[ui]` values are the actual runtime defaults for the app's own generation pipeline (WebUI and direct API calls alike) — not just documentation. Locked in as of 2026-08-26:
+
+- `video_source = "canva_and_local"` (no Pexels/Pixabay — see the casting-rule section above)
+- `match_materials_to_script = true`, `video_concat_mode = "sequential"` (script.md's shot-matched approach)
+- `voice_name = "ar-LB-LaylaNeural-Female"`, `video_language = "ar-SA"`
+- `font_name = "tahoma.ttf"`, `font_size = 64`, `text_fore_color = "#ffdd00"`, `subtitle_position = "bottom"`, `subtitle_background_enabled = true`, `subtitle_enabled = true`
+- `[ui].video_script_prompt` carries the distilled casting-rule + correct-hospital-name guidance (see the "Terminology note" above) — this is what actually reaches the LLM at generation time, not just canva.md itself
+
+**Gotcha: the Streamlit WebUI overwrites these on its own save cycle.** Interacting with almost anything in the WebUI (confirmed trigger: reconnecting Canva in Settings) can write the *Streamlit process's own in-memory session state* back over `config.toml`, silently reverting these defaults to generic ones if that process started before the values were last set. If a generation looks like it reverted to English/no-captions/wrong-source, check `config.toml` first before assuming the code regressed — it may just need these values reapplied and the Streamlit process restarted.
 
 ## Path A — Quick Canva branded clip
 

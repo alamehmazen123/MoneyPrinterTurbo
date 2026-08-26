@@ -3379,8 +3379,10 @@ class TestGetVideoMaterialsCanva(unittest.TestCase):
         canva_materials = self._fake_materials("canva", [("canva1.png", 0)])
         canva_clip_materials = self._fake_materials("canva", [("canva1-clip.mp4", 6.0)])
         fake_clip = MagicMock()
+        params = self._params("canva_and_local")
+        params.video_materials = local_materials
 
-        def _fake_preprocess(materials, clip_duration):
+        def _fake_preprocess(materials, clip_duration, **kwargs):
             return canva_clip_materials if materials is canva_materials else local_materials
 
         with (
@@ -3398,7 +3400,7 @@ class TestGetVideoMaterialsCanva(unittest.TestCase):
             ):
                 result = tm.get_video_materials(
                     self.task_id,
-                    self._params("canva_and_local"),
+                    params,
                     ["beach"],
                     10.0,
                 )
@@ -3438,8 +3440,10 @@ class TestGetVideoMaterialsCanva(unittest.TestCase):
         local_materials = self._fake_materials("local", [("local1.mp4", 2.0)])
         canva_materials = self._fake_materials("canva", [("canva1.png", 0)])
         canva_clip_materials = self._fake_materials("canva", [("canva1-clip.mp4", 3.0)])
+        params = self._params("canva_pexels_and_local")
+        params.video_materials = local_materials
 
-        def _fake_preprocess(materials, clip_duration):
+        def _fake_preprocess(materials, clip_duration, **kwargs):
             return canva_clip_materials if materials is canva_materials else local_materials
 
         with (
@@ -3456,7 +3460,7 @@ class TestGetVideoMaterialsCanva(unittest.TestCase):
         ):
             result = tm.get_video_materials(
                 self.task_id,
-                self._params("canva_pexels_and_local"),
+                params,
                 ["beach"],
                 10.0,
             )

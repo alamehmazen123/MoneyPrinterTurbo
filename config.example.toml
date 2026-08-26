@@ -450,6 +450,13 @@ client_id = ""
 client_secret = ""
 redirect_uri = "http://127.0.0.1:8080/api/v1/canva/callback"
 
+# Which Canva folder the "canva" video_source pulls material images from. Canva's
+# folder-listing endpoint never returns video items (Connect API limitation, not a
+# choice made here) and isn't topic-matched the way Pexels search is — it just returns
+# whatever images sit in this folder, so point it at a folder you've actually curated
+# for this purpose. Leave blank (or "root") to use the account's top-level Uploads.
+material_folder_id = ""
+
 # =============================================================================
 # Telegram delivery / Telegram 视频推送
 # =============================================================================

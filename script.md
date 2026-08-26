@@ -96,6 +96,8 @@ AI video models generate each shot independently, so anything that must stay vis
 
 If the idea involves a real, named institution (a specific hospital, company, brand), do not depict identifiable real logos, signage, real staff, or real patients unless the user has explicitly confirmed this is authorized, named content. Default to a **generic, unbranded setting** (plain scrubs, unmarked walls, no readable signage) when the input doesn't explicitly call for a named/branded production. State which mode you used in **Assumptions**.
 
+If it's explicitly a Sahel Hospital / medical-subject production, plan the **Final Scene** as the real main-entrance shot (see canva.md — this is automated in the app's own pipeline, but a manually-written shot list should still end there for consistency).
+
 ## Output Structure
 
 ### 1. Title
