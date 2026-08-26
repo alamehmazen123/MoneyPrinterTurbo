@@ -1121,6 +1121,10 @@ class TestTaskService(unittest.TestCase):
             "audio": {"audio_file": "audio.mp3", "audio_duration": 5},
             "subtitle": {"subtitle_path": "subtitle.srt"},
             "materials": {"materials": ["clip.mp4"]},
+            # video-quality roadmap Phase 12: quick preview render shares the same
+            # script/terms/audio/materials stages, then stops short of the full
+            # generate_final_videos render.
+            "preview": {"preview": "preview.mp4"},
         }
 
         for stop_at, expected in expected_results.items():
@@ -1152,6 +1156,11 @@ class TestTaskService(unittest.TestCase):
                         return_value=["clip.mp4"],
                     ),
                     patch.object(tm, "generate_final_videos") as generate_final,
+                    patch.object(
+                        tm.video,
+                        "generate_preview_video",
+                        return_value="preview.mp4",
+                    ) as generate_preview,
                     patch.object(tm.sm.state, "update_task"),
                 ):
                     result = tm.start(
@@ -1160,6 +1169,29 @@ class TestTaskService(unittest.TestCase):
 
                 self.assertEqual(result, expected)
                 generate_final.assert_not_called()
+                if stop_at != "preview":
+                    generate_preview.assert_not_called()
+
+    def test_start_marks_preview_failed_when_generate_preview_video_returns_none(self):
+        """A failed preview render must surface as a normal failed-task state rather than a
+        silently empty result — see video.generate_preview_video's own "never raises, returns
+        None on failure" contract."""
+        params = VideoParams(video_subject="Coffee")
+        state = MemoryState()
+        with (
+            patch.object(tm, "generate_script", return_value="generated script"),
+            patch.object(tm, "generate_terms", return_value=["coffee"]),
+            patch.object(tm, "save_script_data"),
+            patch.object(tm, "generate_audio", return_value=("audio.mp3", 5, object())),
+            patch.object(tm, "generate_subtitle", return_value="subtitle.srt"),
+            patch.object(tm, "get_video_materials", return_value=["clip.mp4"]),
+            patch.object(tm.video, "generate_preview_video", return_value=None),
+            patch.object(tm.sm, "state", state),
+        ):
+            result = tm.start("preview-failure-test", params, stop_at="preview")
+
+        self.assertEqual(result["state"], tm.const.TASK_STATE_FAILED)
+        self.assertEqual(result["failed_stage"], "preview")
 
     def test_start_forwards_trusted_server_file_flag_to_audio_stage(self):
         params = VideoParams(video_subject="CLI custom audio")

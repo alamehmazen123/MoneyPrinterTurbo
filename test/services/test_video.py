@@ -1886,6 +1886,99 @@ class TestRecombineClips(unittest.TestCase):
         self.assertEqual(exported_files, ["combined_v1.mp4", "final_v1.mp4"])
 
 
+class TestGeneratePreviewVideo(unittest.TestCase):
+    """generate_preview_video() — video-quality roadmap Phase 12. Reuses combine_videos +
+    generate_video verbatim (both already well-tested), so these tests exercise it with real
+    short ffmpeg-generated clips/audio, matching TestRecombineClips's convention, rather than
+    mocking the two functions being glued together."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        ffmpeg = utils.get_ffmpeg_binary()
+        self.clip1 = os.path.join(self.tmp_dir, "clip-001.mp4")
+        self.clip2 = os.path.join(self.tmp_dir, "clip-002.mp4")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=red:s=640x360:d=8", self.clip1],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=blue:s=640x360:d=8", self.clip2],
+            check=True, capture_output=True,
+        )
+        self.audio = os.path.join(self.tmp_dir, "audio.mp3")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", self.audio],
+            check=True, capture_output=True,
+        )
+        self.params = vd.VideoParams(video_subject="x", video_aspect="9:16")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_produces_a_short_preview_at_the_configured_aspect(self):
+        result = vd.generate_preview_video(
+            video_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            output_dir=self.tmp_dir,
+            params=self.params,
+        )
+        self.assertIsNotNone(result)
+        self.assertTrue(os.path.exists(result))
+
+        clip = VideoFileClip(result)
+        try:
+            self.assertAlmostEqual(
+                clip.duration, vd.DEFAULT_PREVIEW_DURATION_SECONDS, delta=1.0
+            )
+            self.assertEqual(clip.size, [1080, 1920])
+        finally:
+            vd.close_clip(clip)
+
+    def test_respects_a_custom_preview_duration(self):
+        result = vd.generate_preview_video(
+            video_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            output_dir=self.tmp_dir,
+            params=self.params,
+            preview_duration=5.0,
+        )
+        clip = VideoFileClip(result)
+        try:
+            self.assertAlmostEqual(clip.duration, 5.0, delta=1.0)
+        finally:
+            vd.close_clip(clip)
+
+    def test_leaves_no_stray_intermediate_files(self):
+        vd.generate_preview_video(
+            video_paths=[self.clip1, self.clip2],
+            audio_file=self.audio,
+            output_dir=self.tmp_dir,
+            params=self.params,
+        )
+        leftovers = [f for f in os.listdir(self.tmp_dir) if f.startswith(".preview")]
+        self.assertEqual(leftovers, [])
+
+    def test_returns_none_for_empty_video_paths(self):
+        result = vd.generate_preview_video(
+            video_paths=[],
+            audio_file=self.audio,
+            output_dir=self.tmp_dir,
+            params=self.params,
+        )
+        self.assertIsNone(result)
+
+    def test_returns_none_and_does_not_raise_on_missing_audio_file(self):
+        result = vd.generate_preview_video(
+            video_paths=[self.clip1],
+            audio_file=os.path.join(self.tmp_dir, "does-not-exist.mp3"),
+            output_dir=self.tmp_dir,
+            params=self.params,
+        )
+        self.assertIsNone(result)
+        leftovers = [f for f in os.listdir(self.tmp_dir) if f.startswith(".preview")]
+        self.assertEqual(leftovers, [])
+
+
 class TestMaterialResolutionTolerance(unittest.TestCase):
     def test_accepts_material_at_the_nominal_minimum(self):
         self.assertTrue(vd.is_material_resolution_acceptable(480, 480))

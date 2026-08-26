@@ -964,6 +964,7 @@ def combine_videos(
     transition_value = getattr(video_transition_mode, "value", video_transition_mode)
     cartoon_style_value = getattr(video_cartoon_style, "value", video_cartoon_style)
     quality_preset_value = getattr(quality_preset, "value", quality_preset)
+    concat_mode_value = getattr(video_concat_mode, "value", video_concat_mode)
     normalized_clip_speed = utils.normalize_clip_speed(clip_speed)
     if normalized_clip_speed != 1.0:
         # 只记录一次最终生效值，既方便定位 API 越界参数被归一化的问题，
@@ -1019,7 +1020,7 @@ def combine_videos(
                 )
 
             start_time = end_time
-            if video_concat_mode.value == VideoConcatMode.sequential.value:
+            if concat_mode_value == VideoConcatMode.sequential.value:
                 break
 
     subclipped_items = _prioritize_unique_source_clips(
@@ -1264,6 +1265,91 @@ def recombine_clips(
     )
 
     return combined_path, export_path
+
+
+DEFAULT_PREVIEW_DURATION_SECONDS = 10.0
+_PREVIEW_MAX_SOURCE_CLIPS = 3
+
+
+def generate_preview_video(
+    video_paths: List[str],
+    audio_file: str,
+    output_dir: str,
+    params: VideoParams,
+    preview_duration: float = DEFAULT_PREVIEW_DURATION_SECONDS,
+) -> Optional[str]:
+    """Quick preview render (video-quality roadmap Phase 12): runs a short slice of the real
+    material through the exact same combine_videos/generate_video pipeline used for the full
+    render — crossfades, camera motion, color grade, and audio mastering all included — so the
+    user can sanity-check transitions/grading/audio sound right before committing to a full,
+    potentially much longer render on this CPU-only machine.
+
+    Capped to the first few source clips and a trimmed narration clip rather than the full
+    material set/script, so this stays fast regardless of how long the real render would take.
+    Subtitles are skipped — a preview trimmed to a few seconds of narration wouldn't line up
+    with subtitle cue timing built from the full script anyway.
+
+    Returns the preview file's absolute path, or None if the preview couldn't be produced —
+    never raises, since a failed preview shouldn't block the user from just running the full
+    render instead.
+    """
+    if not video_paths or not audio_file:
+        return None
+
+    preview_clip_paths = video_paths[:_PREVIEW_MAX_SOURCE_CLIPS]
+    trimmed_audio_path = os.path.join(output_dir, f".preview-audio-{uuid.uuid4().hex}.mp3")
+    combined_path = os.path.join(output_dir, f".preview-combined-{uuid.uuid4().hex}.mp4")
+    output_file = os.path.join(output_dir, f"preview-{uuid.uuid4().hex}.mp4")
+
+    try:
+        trim_command = [
+            utils.get_ffmpeg_binary(),
+            "-y",
+            "-i",
+            audio_file,
+            "-t",
+            f"{preview_duration:.3f}",
+            trimmed_audio_path,
+        ]
+        trim_result = subprocess.run(
+            trim_command, capture_output=True, text=True, check=False
+        )
+        if trim_result.returncode != 0:
+            logger.warning(
+                "failed to trim preview audio: "
+                f"{(trim_result.stderr or trim_result.stdout or '').strip()[:300]}"
+            )
+            return None
+
+        combine_videos(
+            combined_video_path=combined_path,
+            video_paths=preview_clip_paths,
+            audio_file=trimmed_audio_path,
+            video_aspect=params.video_aspect,
+            video_concat_mode=params.video_concat_mode,
+            video_transition_mode=params.video_transition_mode,
+            max_clip_duration=params.video_clip_duration,
+            threads=params.n_threads or 2,
+            clip_speed=params.video_clip_speed,
+            video_cartoon_style=params.video_cartoon_style,
+            transition_duration=getattr(params, "transition_duration", None) or 0.35,
+            motion_enabled=getattr(params, "video_motion_enabled", True),
+            color_grade_enabled=getattr(params, "video_color_grade_enabled", True),
+            quality_preset=getattr(params, "video_quality_preset", None) or "Balanced",
+        )
+        generate_video(
+            video_path=combined_path,
+            audio_path=trimmed_audio_path,
+            subtitle_path="",
+            output_file=output_file,
+            params=params,
+        )
+        return output_file if os.path.exists(output_file) else None
+    except Exception as exc:
+        logger.warning(f"failed to generate preview video: {exc}")
+        return None
+    finally:
+        delete_files([trimmed_audio_path, combined_path])
 
 
 _ARABIC_SCRIPT_RE = _re.compile(

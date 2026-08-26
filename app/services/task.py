@@ -2504,6 +2504,32 @@ def _run_pipeline(
         )
         return {"materials": downloaded_videos}
 
+    if stop_at == "preview":
+        # Quick preview render (roadmap Phase 12): a short slice of the real material through
+        # the same combine_videos/generate_video pipeline as the full render, so the user can
+        # sanity-check transitions/grading/audio before committing to a full, potentially much
+        # longer render on this CPU-only machine. Reuses the script/terms/audio/materials
+        # already produced above rather than a separate mini-pipeline.
+        preview_path = video.generate_preview_video(
+            video_paths=downloaded_videos,
+            audio_file=audio_file,
+            output_dir=utils.task_dir(task_id),
+            params=params,
+        )
+        if not preview_path:
+            return _mark_task_failed(
+                task_id,
+                "preview",
+                "failed to generate preview video",
+            )
+        sm.state.update_task(
+            task_id,
+            state=const.TASK_STATE_COMPLETE,
+            progress=100,
+            preview=preview_path,
+        )
+        return {"preview": preview_path}
+
     sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=50)
 
     # 仅完整视频生成流程才需要处理视频拼接模式；

@@ -56,6 +56,7 @@ def _run_generation(
     capture_logs: bool,
     voice_preview: dict | None = None,
     loomloom_video_request: LoomLoomConfirmedVideoRequest | None = None,
+    stop_at: str = "video",
 ) -> dict:
     """
     在后台线程中执行现有视频流水线。
@@ -82,6 +83,7 @@ def _run_generation(
             return tm.start(
                 task_id=task_id,
                 params=params,
+                stop_at=stop_at,
                 voice_preview=voice_preview,
                 loomloom_video_request=loomloom_video_request,
             )
@@ -143,12 +145,17 @@ def submit_generation(
     capture_logs: bool = True,
     voice_preview: dict | None = None,
     loomloom_video_request: LoomLoomConfirmedVideoRequest | None = None,
+    stop_at: str = "video",
 ) -> None:
     """
     登记并提交 WebUI 视频生成任务，调用后立即返回。
 
     任务状态必须在线程启动前写入。这样页面本次脚本执行结束时即可查询到任务，
     浏览器刷新或 WebSocket 重连也不依赖旧页面内存中的占位符。
+
+    stop_at="preview"（视频质量路线图 Phase 12）：走同一条流水线和同一个并发
+    队列，只是在真正合成成片前改为调用 video.generate_preview_video() 产出一段
+    很短的预览，让用户在等待完整渲染前先确认转场/运镜/调色/音频是否符合预期。
     """
     task_params = params.model_copy(deep=True)
     # 预览载荷只包含不可变音频路径、参数快照和只读字幕时间轴。复制外层字典，
@@ -171,6 +178,7 @@ def submit_generation(
             capture_logs=capture_logs,
             voice_preview=voice_preview_snapshot,
             loomloom_video_request=loomloom_request_snapshot,
+            stop_at=stop_at,
         )
     except Exception as exc:
         # 调度失败与流水线失败一样必须成为可查询状态，避免任务管理器永久显示

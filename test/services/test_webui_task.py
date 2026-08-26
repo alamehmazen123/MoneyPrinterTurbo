@@ -298,6 +298,44 @@ def test_submit_generation_copies_params_before_starting_worker():
     webui_task.sm.state.delete_task("copied-params-test")
 
 
+def test_submit_generation_forwards_stop_at_to_the_worker():
+    """video-quality roadmap Phase 12: the Preview button reuses this same submission path
+    with stop_at="preview" — the queue/threading/log-capture wiring stays identical, only the
+    underlying pipeline stage differs, so this must reach tm.start() unchanged."""
+    params = VideoParams(video_subject="预览测试")
+    with patch.object(webui_task._task_manager, "add_task") as add_task:
+        webui_task.submit_generation(
+            "preview-stop-at-test", params, capture_logs=False, stop_at="preview"
+        )
+
+    assert add_task.call_args.kwargs["stop_at"] == "preview"
+    webui_task.sm.state.delete_task("preview-stop-at-test")
+
+
+def test_submit_generation_defaults_stop_at_to_video():
+    params = VideoParams(video_subject="默认测试")
+    with patch.object(webui_task._task_manager, "add_task") as add_task:
+        webui_task.submit_generation("default-stop-at-test", params, capture_logs=False)
+
+    assert add_task.call_args.kwargs["stop_at"] == "video"
+    webui_task.sm.state.delete_task("default-stop-at-test")
+
+
+def test_run_generation_forwards_stop_at_to_tm_start():
+    params = VideoParams(video_subject="预览测试")
+    with (
+        patch.object(webui_task.tm, "start", return_value={"preview": "/tmp/preview.mp4"}) as start,
+        patch.object(
+            webui_task.config, "runtime_config_lock", return_value=nullcontext()
+        ),
+    ):
+        webui_task._run_generation(
+            "preview-run-test", params, capture_logs=False, stop_at="preview"
+        )
+
+    assert start.call_args.kwargs["stop_at"] == "preview"
+
+
 def test_scheduling_failure_is_saved_as_terminal_task_state():
     """队列或线程启动失败时不能让任务管理器永久停留在“生成中”。"""
     task_id = "scheduling-failure-test"
