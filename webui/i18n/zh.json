@@ -491,6 +491,17 @@
     "Quality Preset Help": "把转场时长、镜头运动和调色一次性打包成一个选择。Fast 适合快速草稿；Professional 用更长的编码时间换取最佳画质。会为下面的各个开关设置合理的默认值——之后仍可逐项微调。",
     "Fast": "快速",
     "Balanced": "均衡",
-    "Professional": "专业"
+    "Professional": "专业",
+    "Project DNA": "项目 DNA",
+    "Project DNA Help": "可选的创意简报——类型、情感基调、受众、视觉风格、旁白方向——用来引导脚本的语言和节奏。留空所有字段不会改变任何行为，也可以点击“AI 生成”根据视频主题自动起草。",
+    "Generate with AI": "AI 生成",
+    "Generating Project DNA": "正在生成项目 DNA……",
+    "Project DNA Generated": "项目 DNA 已生成。",
+    "Project DNA Generation Failed": "未能生成项目 DNA 简报——你仍然可以自己手动填写各字段。",
+    "Genre": "类型",
+    "Emotional Tone": "情感基调",
+    "Target Audience": "目标受众",
+    "Visual Style": "视觉风格",
+    "Narration Direction": "旁白方向"
   }
 }

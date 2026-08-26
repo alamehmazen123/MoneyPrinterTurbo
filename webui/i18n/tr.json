@@ -426,6 +426,17 @@
     "Quality Preset Help": "Geçiş süresini, kamera hareketini ve renk düzenlemesini tek bir seçimde birleştirir. Fast hızlı taslaklar içindir; Professional en iyi çıktı kalitesi için kodlama süresinden ödün verir. Aşağıdaki anahtarlar için makul varsayılanlar belirler — yine de her birini sonradan ayrı ayrı ince ayarlayabilirsiniz.",
     "Fast": "Hızlı",
     "Balanced": "Dengeli",
-    "Professional": "Profesyonel"
+    "Professional": "Profesyonel",
+    "Project DNA": "Proje DNA'sı",
+    "Project DNA Help": "Senaryonun dilini ve temposunu yönlendiren isteğe bağlı bir yaratıcı brief — tür, duygusal ton, hedef kitle, görsel stil, anlatım yönü. Tüm alanları boş bırakmak hiçbir şeyi değiştirmez; video konusundan otomatik taslak oluşturmak için \"Yapay Zeka ile Oluştur\" seçeneğini kullanabilirsiniz.",
+    "Generate with AI": "Yapay Zeka ile Oluştur",
+    "Generating Project DNA": "Proje DNA'sı oluşturuluyor...",
+    "Project DNA Generated": "Proje DNA'sı oluşturuldu.",
+    "Project DNA Generation Failed": "Proje DNA'sı brief'i oluşturulamadı — alanları yine de kendiniz doldurabilirsiniz.",
+    "Genre": "Tür",
+    "Emotional Tone": "Duygusal Ton",
+    "Target Audience": "Hedef Kitle",
+    "Visual Style": "Görsel Stil",
+    "Narration Direction": "Anlatım Yönü"
   }
 }

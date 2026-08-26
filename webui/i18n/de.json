@@ -426,6 +426,17 @@
     "Quality Preset Help": "Bündelt Übergangsdauer, Kamerabewegung und Farbkorrektur in einer Auswahl. Fast eignet sich für schnelle Entwürfe; Professional tauscht Encodierzeit gegen die beste Ausgabequalität. Setzt sinnvolle Standardwerte für die Schalter unten — du kannst sie danach weiterhin einzeln anpassen.",
     "Fast": "Schnell",
     "Balanced": "Ausgewogen",
-    "Professional": "Professionell"
+    "Professional": "Professionell",
+    "Project DNA": "Projekt-DNA",
+    "Project DNA Help": "Ein optionales kreatives Briefing — Genre, Tonalität, Zielgruppe, visueller Stil, Erzählrichtung —, das Sprache und Tempo des Skripts steuert. Alle Felder leer lassen ändert nichts, oder \"Mit KI generieren\" nutzen, um einen Entwurf aus dem Videothema zu erstellen.",
+    "Generate with AI": "Mit KI generieren",
+    "Generating Project DNA": "Projekt-DNA wird generiert...",
+    "Project DNA Generated": "Projekt-DNA generiert.",
+    "Project DNA Generation Failed": "Projekt-DNA-Briefing konnte nicht generiert werden — du kannst die Felder trotzdem selbst ausfüllen.",
+    "Genre": "Genre",
+    "Emotional Tone": "Emotionaler Ton",
+    "Target Audience": "Zielgruppe",
+    "Visual Style": "Visueller Stil",
+    "Narration Direction": "Erzählrichtung"
   }
 }

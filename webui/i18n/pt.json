@@ -426,6 +426,17 @@
     "Quality Preset Help": "Agrupa duração da transição, movimento de câmera e gradação de cor em uma única escolha. Fast é para rascunhos rápidos; Professional troca tempo de codificação pela melhor qualidade de saída. Define valores padrão sensatos para os controles abaixo — você ainda pode ajustar cada um individualmente depois.",
     "Fast": "Rápido",
     "Balanced": "Equilibrado",
-    "Professional": "Profissional"
+    "Professional": "Profissional",
+    "Project DNA": "DNA do Projeto",
+    "Project DNA Help": "Um briefing criativo opcional — gênero, tom emocional, público, estilo visual, direção da narração — que orienta a linguagem e o ritmo do roteiro. Deixe todos os campos em branco para não mudar nada, ou use \"Gerar com IA\" para criar um rascunho a partir do tema do vídeo.",
+    "Generate with AI": "Gerar com IA",
+    "Generating Project DNA": "Gerando DNA do Projeto...",
+    "Project DNA Generated": "DNA do Projeto gerado.",
+    "Project DNA Generation Failed": "Não foi possível gerar o briefing de DNA do Projeto — você ainda pode preencher os campos manualmente.",
+    "Genre": "Gênero",
+    "Emotional Tone": "Tom Emocional",
+    "Target Audience": "Público-Alvo",
+    "Visual Style": "Estilo Visual",
+    "Narration Direction": "Direção da Narração"
   }
 }

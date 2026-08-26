@@ -325,6 +325,7 @@ def generate_script(task_id, params):
             video_script_prompt=params.video_script_prompt,
             custom_system_prompt=params.custom_system_prompt,
             target_seconds=params.target_video_length,
+            project_dna=getattr(params, "project_dna", None),
         )
     else:
         logger.debug(f"video script: \n{video_script}")

@@ -426,6 +426,17 @@
     "Quality Preset Help": "Menggabungkan durasi transisi, gerakan kamera, dan grading warna menjadi satu pilihan. Fast untuk draf cepat; Professional menukar waktu encode dengan kualitas output terbaik. Mengatur nilai default yang wajar untuk sakelar di bawah — Anda tetap bisa menyesuaikan masing-masing setelahnya.",
     "Fast": "Cepat",
     "Balanced": "Seimbang",
-    "Professional": "Profesional"
+    "Professional": "Profesional",
+    "Project DNA": "DNA Proyek",
+    "Project DNA Help": "Ringkasan kreatif opsional — genre, nada emosi, audiens, gaya visual, arah narasi — yang mengarahkan bahasa dan tempo skrip. Biarkan semua kolom kosong untuk tidak mengubah apa pun, atau gunakan \"Buat dengan AI\" untuk membuat draf dari subjek video Anda.",
+    "Generate with AI": "Buat dengan AI",
+    "Generating Project DNA": "Membuat DNA Proyek...",
+    "Project DNA Generated": "DNA Proyek berhasil dibuat.",
+    "Project DNA Generation Failed": "Gagal membuat ringkasan DNA Proyek — Anda tetap bisa mengisi kolom secara manual.",
+    "Genre": "Genre",
+    "Emotional Tone": "Nada Emosi",
+    "Target Audience": "Audiens Target",
+    "Visual Style": "Gaya Visual",
+    "Narration Direction": "Arah Narasi"
   }
 }

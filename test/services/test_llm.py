@@ -109,6 +109,30 @@ class TestScriptPromptOptions(unittest.TestCase):
         # Non-English pace is 2.2 wps -> round(15 * 2.2) = 33
         self.assertIn("~33 words", prompt)
 
+    def test_build_script_prompt_renders_project_dna(self):
+        """video-quality roadmap Phase 13: a resolved Project DNA renders into the same prompt-
+        building function, not a separate injection path."""
+        prompt = llm.build_script_prompt(
+            video_subject="food safety",
+            project_dna={
+                "genre": "medical awareness",
+                "emotional_tone": "trust and urgency",
+                "target_audience": "",  # blank fields must be skipped, not rendered as "- : "
+            },
+        )
+        self.assertIn("# Project DNA", prompt)
+        self.assertIn("- genre: medical awareness", prompt)
+        self.assertIn("- emotional tone: trust and urgency", prompt)
+        self.assertNotIn("target audience", prompt)
+
+    def test_build_script_prompt_omits_project_dna_section_when_none(self):
+        prompt = llm.build_script_prompt(video_subject="coffee")
+        self.assertNotIn("Project DNA", prompt)
+
+    def test_build_script_prompt_omits_project_dna_section_when_empty_dict(self):
+        prompt = llm.build_script_prompt(video_subject="coffee", project_dna={})
+        self.assertNotIn("Project DNA", prompt)
+
     def test_custom_system_prompt_keeps_runtime_context(self):
         """
         自定义 system prompt 会替换默认脚本规则，但视频主题、语言、段落数
@@ -1560,6 +1584,87 @@ class TestRuntimeEnvironmentDetection(unittest.TestCase):
             self.assertEqual(
                 config.get_container_default_gateway_ip(str(route_path)), ""
             )
+
+
+class TestProjectDna(unittest.TestCase):
+    """generate_project_dna() — video-quality roadmap Phase 13's structured creative brief."""
+
+    def test_build_prompt_includes_subject_and_extra_requirements(self):
+        prompt = llm.build_project_dna_prompt(
+            video_subject="food poisoning prevention",
+            video_script_prompt="focus on Lebanese families",
+            language="ar-LB",
+        )
+        self.assertIn("food poisoning prevention", prompt)
+        self.assertIn("focus on Lebanese families", prompt)
+        self.assertIn("Respond in ar-LB", prompt)
+        self.assertIn('"genre"', prompt)
+
+    def test_build_prompt_omits_language_instruction_when_not_set(self):
+        prompt = llm.build_project_dna_prompt(video_subject="coffee")
+        self.assertNotIn("Respond in", prompt)
+
+    def test_parse_project_dna_recovers_embedded_json(self):
+        raw = (
+            'Sure, here you go: {"genre":"medical awareness",'
+            '"emotional_tone":"trust","target_audience":"families",'
+            '"visual_style":"documentary","narration_direction":"warm doctor"} thanks'
+        )
+        result = llm._parse_project_dna(raw)
+        self.assertEqual(result["genre"], "medical awareness")
+        self.assertEqual(result["narration_direction"], "warm doctor")
+
+    def test_parse_project_dna_keeps_only_known_string_fields(self):
+        raw = '{"genre":"comedy","unknown_field":"ignored","emotional_tone":123}'
+        result = llm._parse_project_dna(raw)
+        self.assertEqual(result, {"genre": "comedy"})
+
+    def test_parse_project_dna_rejects_non_object_response(self):
+        with self.assertRaises(ValueError):
+            llm._parse_project_dna('["not", "an", "object"]')
+
+    def test_parse_project_dna_rejects_object_with_no_usable_fields(self):
+        with self.assertRaises(ValueError):
+            llm._parse_project_dna('{"unknown_field": "x"}')
+
+    def test_generate_project_dna_uses_llm_response(self):
+        payload = (
+            '{"genre":"medical awareness","emotional_tone":"trust and urgency",'
+            '"target_audience":"Lebanese families","visual_style":"modern hospital",'
+            '"narration_direction":"warm doctor narration"}'
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.generate_project_dna(
+                video_subject="How to prevent food poisoning"
+            )
+
+        self.assertEqual(result["genre"], "medical awareness")
+        self.assertEqual(result["visual_style"], "modern hospital")
+
+    def test_generate_project_dna_returns_empty_dict_on_provider_error(self):
+        with patch.object(
+            llm, "_generate_response", return_value="Error: api_key is not set"
+        ):
+            result = llm.generate_project_dna(video_subject="coffee")
+
+        self.assertEqual(result, {})
+
+    def test_generate_project_dna_returns_empty_dict_on_malformed_response(self):
+        with patch.object(llm, "_generate_response", return_value="not json at all"):
+            result = llm.generate_project_dna(video_subject="coffee")
+
+        self.assertEqual(result, {})
+
+    def test_generate_project_dna_forwards_app_config_snapshot(self):
+        payload = '{"genre":"comedy"}'
+        snapshot = {"llm_provider": "deepseek"}
+        with patch.object(
+            llm, "_generate_response", return_value=payload
+        ) as generate_response:
+            llm.generate_project_dna(video_subject="coffee", app_config=snapshot)
+
+        generate_response.assert_called_once()
+        self.assertEqual(generate_response.call_args.kwargs.get("app_config"), snapshot)
 
 
 class TestSocialMetadata(unittest.TestCase):

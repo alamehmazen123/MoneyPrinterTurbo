@@ -91,7 +91,25 @@ class TestTaskService(unittest.TestCase):
             video_script_prompt="语气轻松",
             custom_system_prompt="Only write short narration.",
             target_seconds=None,
+            project_dna=None,
         )
+
+    def test_generate_script_forwards_project_dna(self):
+        """video-quality roadmap Phase 13: a resolved Project DNA must reach llm.generate_script
+        so it renders into the shared script prompt, not just live in VideoParams unused."""
+        dna = {"genre": "medical awareness", "emotional_tone": "trust and urgency"}
+        params = VideoParams(
+            video_subject="food safety",
+            video_script="",
+            project_dna=dna,
+        )
+
+        with patch.object(
+            tm.llm, "generate_script", return_value="generated script"
+        ) as generate:
+            tm.generate_script("task-id", params)
+
+        self.assertEqual(generate.call_args.kwargs["project_dna"], dna)
 
     def test_generate_final_videos_forwards_clip_speed(self):
         """任务编排层必须把用户选择的画面速度传给视频合成服务。"""

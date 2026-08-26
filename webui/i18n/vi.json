@@ -426,6 +426,17 @@
     "Quality Preset Help": "Gộp thời lượng chuyển cảnh, chuyển động máy quay và chỉnh màu vào một lựa chọn duy nhất. Fast dành cho bản nháp nhanh; Professional đánh đổi thời gian mã hóa để lấy chất lượng đầu ra tốt nhất. Thiết lập giá trị mặc định hợp lý cho các công tắc bên dưới — bạn vẫn có thể tinh chỉnh từng cái sau đó.",
     "Fast": "Nhanh",
     "Balanced": "Cân bằng",
-    "Professional": "Chuyên nghiệp"
+    "Professional": "Chuyên nghiệp",
+    "Project DNA": "DNA Dự Án",
+    "Project DNA Help": "Một bản tóm tắt sáng tạo tùy chọn — thể loại, tông cảm xúc, đối tượng khán giả, phong cách hình ảnh, hướng dẫn lời thoại — định hướng ngôn ngữ và nhịp độ của kịch bản. Để trống tất cả các trường sẽ không thay đổi gì, hoặc dùng \"Tạo bằng AI\" để soạn thảo dựa trên chủ đề video.",
+    "Generate with AI": "Tạo bằng AI",
+    "Generating Project DNA": "Đang tạo DNA Dự Án...",
+    "Project DNA Generated": "Đã tạo DNA Dự Án.",
+    "Project DNA Generation Failed": "Không thể tạo bản tóm tắt DNA Dự Án — bạn vẫn có thể tự điền các trường.",
+    "Genre": "Thể Loại",
+    "Emotional Tone": "Tông Cảm Xúc",
+    "Target Audience": "Đối Tượng Khán Giả",
+    "Visual Style": "Phong Cách Hình Ảnh",
+    "Narration Direction": "Hướng Dẫn Lời Thoại"
   }
 }

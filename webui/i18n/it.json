@@ -426,6 +426,17 @@
     "Quality Preset Help": "Raggruppa durata della transizione, movimento della telecamera e gradazione colore in un'unica scelta. Fast è per bozze rapide; Professional scambia tempo di codifica con la migliore qualità in uscita. Imposta valori predefiniti sensati per gli interruttori sottostanti — puoi comunque regolarli singolarmente in seguito.",
     "Fast": "Veloce",
     "Balanced": "Bilanciato",
-    "Professional": "Professionale"
+    "Professional": "Professionale",
+    "Project DNA": "DNA del Progetto",
+    "Project DNA Help": "Un brief creativo opzionale — genere, tono emotivo, pubblico, stile visivo, direzione della narrazione — che guida il linguaggio e il ritmo dello script. Lascia tutti i campi vuoti per non cambiare nulla, oppure usa \"Genera con IA\" per crearne una bozza dal soggetto del video.",
+    "Generate with AI": "Genera con IA",
+    "Generating Project DNA": "Generazione del DNA del Progetto...",
+    "Project DNA Generated": "DNA del Progetto generato.",
+    "Project DNA Generation Failed": "Impossibile generare il brief del DNA del Progetto — puoi comunque compilare i campi manualmente.",
+    "Genre": "Genere",
+    "Emotional Tone": "Tono Emotivo",
+    "Target Audience": "Pubblico di Riferimento",
+    "Visual Style": "Stile Visivo",
+    "Narration Direction": "Direzione della Narrazione"
   }
 }

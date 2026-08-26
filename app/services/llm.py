@@ -485,6 +485,7 @@ def build_script_prompt(
     video_script_prompt: str = "",
     custom_system_prompt: str = "",
     target_seconds: int | None = None,
+    project_dna: dict | None = None,
 ) -> str:
     paragraph_number = _normalize_script_paragraph_number(paragraph_number)
     video_script_prompt = _limit_script_text(
@@ -512,6 +513,21 @@ def build_script_prompt(
             f"(~{word_count} words) — this is a hard target set by the user, do not "
             f"significantly exceed it"
         )
+    # Project DNA (roadmap Phase 13) renders into this same prompt-building function rather
+    # than a separate injection path, so script generation still has exactly one place that
+    # assembles the final prompt regardless of whether a DNA brief is set.
+    if project_dna:
+        dna_lines = "\n".join(
+            f"- {field.replace('_', ' ')}: {value}"
+            for field, value in project_dna.items()
+            if isinstance(value, str) and value.strip()
+        )
+        if dna_lines:
+            prompt += f"""
+
+# Project DNA (creative brief — let this guide tone, pacing, and word choice):
+{dna_lines}
+""".rstrip()
     if video_script_prompt:
         prompt += f"""
 
@@ -530,6 +546,7 @@ def generate_script(
     custom_system_prompt: str = "",
     app_config=None,
     target_seconds: int | None = None,
+    project_dna: dict | None = None,
 ) -> str:
     paragraph_number = _normalize_script_paragraph_number(paragraph_number)
     video_script_prompt = _limit_script_text(
@@ -545,6 +562,7 @@ def generate_script(
         video_script_prompt=video_script_prompt,
         custom_system_prompt=custom_system_prompt,
         target_seconds=target_seconds,
+        project_dna=project_dna,
     )
     final_script = ""
     logger.info(
@@ -724,6 +742,125 @@ Please note that you must use English for generating video search terms; Chinese
 
     logger.success(f"completed: \n{search_terms}")
     return search_terms
+
+
+# =============================================================================
+# Project DNA (video-quality roadmap Release 4, Phase 13) — a structured creative brief
+# generated before scripting, rendered into build_script_prompt() so it steers tone/pacing/word
+# choice through the same single prompt-building path everything else already goes through.
+# =============================================================================
+
+PROJECT_DNA_FIELDS = (
+    "genre",
+    "emotional_tone",
+    "target_audience",
+    "visual_style",
+    "narration_direction",
+)
+_MAX_PROJECT_DNA_FIELD_LENGTH = 200
+
+
+def build_project_dna_prompt(
+    video_subject: str, video_script_prompt: str = "", language: str = ""
+) -> str:
+    language_line = f"\n6. Respond in {language}." if language else ""
+    prompt = f"""
+# Role: Video Creative Director
+
+## Goal
+Before any script is written, define a short creative brief ("Project DNA") for a video — the
+genre, emotional tone, target audience, visual style, and narration direction that should guide
+everything that follows.
+
+## Constraints
+1. Respond ONLY with a single valid minified JSON object. No markdown, no code fences, no commentary.
+2. The JSON must contain exactly these keys: "genre", "emotional_tone", "target_audience", "visual_style", "narration_direction".
+3. Each value is a short phrase (a few words), not a sentence or paragraph.
+4. Base every field on the video subject below — do not invent unrelated genres or audiences.
+5. Never name or imply a specific real institution, brand, or identifiable real person unless the subject explicitly names one.{language_line}
+
+## Output Example
+{{"genre":"medical awareness","emotional_tone":"trust and reassurance","target_audience":"parents aged 25-45","visual_style":"warm documentary","narration_direction":"calm, knowledgeable narrator"}}
+
+## Context
+### Video Subject
+{video_subject}
+""".rstrip()
+    if video_script_prompt:
+        prompt += f"""
+
+### Additional User Requirements
+{video_script_prompt}
+"""
+    return prompt.strip()
+
+
+def _parse_project_dna(response: str) -> dict:
+    data = None
+    try:
+        data = json.loads(_strip_code_fence(response))
+    except Exception:
+        match = re.search(r"\{.*\}", response or "", re.DOTALL)
+        if match:
+            data = json.loads(match.group())
+
+    if not isinstance(data, dict):
+        raise ValueError("project DNA response is not a JSON object")
+
+    dna = {}
+    for field in PROJECT_DNA_FIELDS:
+        value = data.get(field)
+        if isinstance(value, str) and value.strip():
+            dna[field] = value.strip()[:_MAX_PROJECT_DNA_FIELD_LENGTH]
+    if not dna:
+        raise ValueError("project DNA response had no usable fields")
+    return dna
+
+
+def generate_project_dna(
+    video_subject: str,
+    video_script_prompt: str = "",
+    language: str = "",
+    app_config=None,
+) -> dict:
+    """
+    Structured creative brief generated before scripting (video-quality roadmap Phase 13):
+    genre / emotional_tone / target_audience / visual_style / narration_direction. Returns a
+    dict containing only the fields the model actually supplied — never raises, and returns {}
+    on total failure, which callers treat exactly like "no Project DNA set." Same graceful-
+    degradation posture as generate_terms/generate_social_metadata: a missing or malformed brief
+    never blocks script generation, it just means the model gets less steering than it could.
+    """
+    video_subject = (video_subject or "").strip()
+    video_script_prompt = (video_script_prompt or "").strip()
+    prompt = build_project_dna_prompt(
+        video_subject=video_subject,
+        video_script_prompt=video_script_prompt,
+        language=language,
+    )
+    logger.info(f"generating project DNA: subject={video_subject}")
+
+    response = ""
+    for i in range(_max_retries):
+        try:
+            if app_config is None:
+                response = _generate_response(prompt)
+            else:
+                response = _generate_response(prompt, app_config=app_config)
+            if isinstance(response, str) and response.startswith("Error: "):
+                logger.error(f"failed to generate project DNA: {response}")
+                break
+            dna = _parse_project_dna(response)
+            logger.success(f"completed: \n{dna}")
+            return dna
+        except Exception as e:
+            logger.warning(f"failed to parse project DNA: {str(e)}")
+
+        if i < _max_retries - 1:
+            logger.warning(f"failed to generate project DNA, trying again... {i + 1}")
+
+    logger.warning("falling back to no project DNA")
+    return {}
 
 
 # =============================================================================

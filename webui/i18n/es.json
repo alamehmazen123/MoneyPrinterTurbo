@@ -426,6 +426,17 @@
     "Quality Preset Help": "Agrupa la duración de la transición, el movimiento de cámara y la gradación de color en una sola opción. Fast es para borradores rápidos; Professional cambia tiempo de codificación por la mejor calidad de salida. Establece valores predeterminados razonables para los interruptores de abajo — igual puedes ajustarlos individualmente después.",
     "Fast": "Rápido",
     "Balanced": "Equilibrado",
-    "Professional": "Profesional"
+    "Professional": "Profesional",
+    "Project DNA": "ADN del Proyecto",
+    "Project DNA Help": "Un briefing creativo opcional — género, tono, audiencia, estilo visual, dirección de narración — que guía el lenguaje y el ritmo del guion. Deja todos los campos vacíos para no cambiar nada, o usa \"Generar con IA\" para redactar uno a partir del tema del vídeo.",
+    "Generate with AI": "Generar con IA",
+    "Generating Project DNA": "Generando ADN del Proyecto...",
+    "Project DNA Generated": "ADN del Proyecto generado.",
+    "Project DNA Generation Failed": "No se pudo generar el briefing de ADN del Proyecto — igualmente puedes rellenar los campos tú mismo.",
+    "Genre": "Género",
+    "Emotional Tone": "Tono Emocional",
+    "Target Audience": "Audiencia Objetivo",
+    "Visual Style": "Estilo Visual",
+    "Narration Direction": "Dirección de Narración"
   }
 }

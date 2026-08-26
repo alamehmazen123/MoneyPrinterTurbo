@@ -3608,6 +3608,7 @@ def _render_local_script_generation(params):
                 video_script_prompt=params.video_script_prompt,
                 custom_system_prompt=params.custom_system_prompt,
                 app_config=app_config_snapshot,
+                project_dna=params.project_dna,
             )
             terms = llm.generate_terms(
                 params.video_subject,
@@ -3978,6 +3979,73 @@ def _render_script_settings(panel, params):
             params.video_language = selected_language_code
             _set_runtime_config("ui", "video_language", params.video_language)
 
+            # Project DNA (video-quality roadmap Release 4, Phase 13): an optional structured
+            # creative brief that renders into the same build_script_prompt() every other
+            # script setting already goes through. Leaving every field blank changes nothing —
+            # this is purely additive. Resolved before "Advanced Script Settings" below so its
+            # "Preview Final Prompt" button reflects the DNA that will actually be used.
+            with st.container(key="project_dna_settings"):
+                with st.expander(tr("Project DNA"), expanded=False):
+                    st.caption(tr("Project DNA Help"))
+
+                    saved_dna = params.project_dna or {}
+                    dna_field_keys = {
+                        "genre": "project_dna_genre",
+                        "emotional_tone": "project_dna_emotional_tone",
+                        "target_audience": "project_dna_target_audience",
+                        "visual_style": "project_dna_visual_style",
+                        "narration_direction": "project_dna_narration_direction",
+                    }
+                    for field, widget_key in dna_field_keys.items():
+                        st.session_state.setdefault(widget_key, saved_dna.get(field, ""))
+
+                    if st.button(
+                        tr("Generate with AI"),
+                        key="generate_project_dna_button",
+                        icon=":material/auto_awesome:",
+                        use_container_width=True,
+                    ):
+                        if not params.video_subject:
+                            st.toast(tr("Please Enter the Video Subject First"))
+                        else:
+                            with st.spinner(tr("Generating Project DNA")):
+
+                                def generate_dna(app_config_snapshot):
+                                    return llm.generate_project_dna(
+                                        video_subject=params.video_subject,
+                                        video_script_prompt=params.video_script_prompt,
+                                        language=params.video_language,
+                                        app_config=app_config_snapshot,
+                                    )
+
+                                dna_result = _run_llm_read_operation(
+                                    "generate_project_dna", generate_dna
+                                )
+                            if dna_result:
+                                for field, widget_key in dna_field_keys.items():
+                                    st.session_state[widget_key] = dna_result.get(field, "")
+                                st.toast(tr("Project DNA Generated"))
+                            else:
+                                st.warning(tr("Project DNA Generation Failed"))
+
+                    dna_labels = {
+                        "genre": tr("Genre"),
+                        "emotional_tone": tr("Emotional Tone"),
+                        "target_audience": tr("Target Audience"),
+                        "visual_style": tr("Visual Style"),
+                        "narration_direction": tr("Narration Direction"),
+                    }
+                    resolved_dna = {}
+                    for field, widget_key in dna_field_keys.items():
+                        value = st.text_input(
+                            dna_labels[field], key=widget_key
+                        ).strip()
+                        if value:
+                            resolved_dna[field] = value
+
+                    params.project_dna = resolved_dna or None
+                    _set_runtime_config("ui", "project_dna", params.project_dna)
+
             # 使用带 key 的局部容器限定折叠入口样式，保持 expander 的原生交互，
             # 同时避免样式误伤页面顶部的“基础设置”等其他折叠区域。
             with st.container(key="advanced_settings_script"):
@@ -4100,6 +4168,7 @@ def _render_script_settings(panel, params):
                                 paragraph_number=params.paragraph_number,
                                 video_script_prompt=params.video_script_prompt,
                                 custom_system_prompt=params.custom_system_prompt,
+                                project_dna=params.project_dna,
                             )
                         )
 

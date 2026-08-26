@@ -491,6 +491,17 @@
     "Quality Preset Help": "Bundles transition length, camera motion, and color grading into one choice. Fast is for quick drafts; Professional trades encode time for the best output quality. Sets sensible defaults for the toggles below — you can still fine-tune any of them afterward.",
     "Fast": "Fast",
     "Balanced": "Balanced",
-    "Professional": "Professional"
+    "Professional": "Professional",
+    "Project DNA": "Project DNA",
+    "Project DNA Help": "An optional creative brief — genre, tone, audience, visual style, narration direction — that steers the script's language and pacing. Leave every field blank to change nothing, or use \"Generate with AI\" to draft one from your video subject.",
+    "Generate with AI": "Generate with AI",
+    "Generating Project DNA": "Generating Project DNA...",
+    "Project DNA Generated": "Project DNA generated.",
+    "Project DNA Generation Failed": "Could not generate a Project DNA brief — you can still fill in the fields yourself.",
+    "Genre": "Genre",
+    "Emotional Tone": "Emotional Tone",
+    "Target Audience": "Target Audience",
+    "Visual Style": "Visual Style",
+    "Narration Direction": "Narration Direction"
   }
 }
