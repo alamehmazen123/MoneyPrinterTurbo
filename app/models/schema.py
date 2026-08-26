@@ -98,6 +98,11 @@ class VideoParams(BaseModel):
     # meaningful when video_transition_mode isn't "none"; actually-used duration per boundary
     # is further clamped by clip length, see ffmpeg_filters.clamp_transition_durations.
     transition_duration: float = Field(default=0.35, ge=0.05, le=2.0)
+    # Cinematic camera motion (video-quality roadmap Phase 3): weighted per-clip static/zoom/pan
+    # pick, see video_effects.pick_camera_motion. Applying motion to every clip is itself a
+    # recognizable "AI video" tell, so this stays a subtle, mostly-static mix rather than a
+    # single uniform effect — on by default like the other Release 1/2 rendering-quality passes.
+    video_motion_enabled: bool = True
     video_cartoon_style: Optional[VideoCartoonStyle] = None
     video_clip_duration: int = Field(default=5, ge=1)
     video_clip_speed: Optional[float] = 1.0

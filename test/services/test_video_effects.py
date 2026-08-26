@@ -1,3 +1,4 @@
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -199,6 +200,119 @@ class TestZoomTransitions(unittest.TestCase):
             frame[center_y, center_x],
             atol=1,
         )
+
+
+class TestCameraMotion(unittest.TestCase):
+    """pick_camera_motion() / apply_camera_motion() — video-quality roadmap Release 2, Phase 3."""
+
+    def test_pick_camera_motion_only_returns_known_motions(self):
+        known = {
+            video_effects.MOTION_STATIC,
+            video_effects.MOTION_ZOOM,
+            video_effects.MOTION_PAN_LEFT,
+            video_effects.MOTION_PAN_RIGHT,
+            video_effects.MOTION_PAN_UP,
+            video_effects.MOTION_PAN_DOWN,
+        }
+        for seed in range(30):
+            motion = video_effects.pick_camera_motion(rng=random.Random(seed))
+            self.assertIn(motion, known)
+
+    def test_pick_camera_motion_weights_favor_static_and_zoom_over_many_picks(self):
+        # Not an exact-probability test (that would be flaky) — just confirms the weighting
+        # roughly matches the roadmap's ~40/40/20 split rather than e.g. being uniform across
+        # all six motions (which would make pans as common as static, visibly too busy).
+        rng = random.Random(7)
+        picks = [video_effects.pick_camera_motion(rng=rng) for _ in range(2000)]
+        static_ratio = picks.count(video_effects.MOTION_STATIC) / len(picks)
+        zoom_ratio = picks.count(video_effects.MOTION_ZOOM) / len(picks)
+        self.assertAlmostEqual(static_ratio, 0.40, delta=0.05)
+        self.assertAlmostEqual(zoom_ratio, 0.40, delta=0.05)
+
+    def test_static_motion_returns_clip_unchanged(self):
+        clip = _gradient_clip()
+        self.addCleanup(clip.close)
+        result = video_effects.apply_camera_motion(clip, video_effects.MOTION_STATIC)
+        self.assertIs(result, clip)
+
+    def test_unknown_motion_returns_clip_unchanged(self):
+        clip = _gradient_clip()
+        self.addCleanup(clip.close)
+        result = video_effects.apply_camera_motion(clip, "not-a-real-motion")
+        self.assertIs(result, clip)
+
+    def test_zoom_motion_preserves_geometry_and_stays_within_the_slow_zoom_range(self):
+        clip = _gradient_clip()
+        self.addCleanup(clip.close)
+        zoomed = video_effects.apply_camera_motion(
+            clip, video_effects.MOTION_ZOOM, rng=random.Random(1)
+        )
+        self.addCleanup(zoomed.close)
+
+        self.assertEqual(zoomed.size, clip.size)
+        self.assertEqual(zoomed.duration, clip.duration)
+
+        first = zoomed.get_frame(0)
+        last = zoomed.get_frame(clip.duration - 0.01)
+        original = clip.get_frame(0)
+
+        # Starts at 1x (matches the source frame)...
+        np.testing.assert_allclose(first, original, atol=2)
+        # ...and ends visibly but subtly zoomed in — much smaller a change than the bold
+        # zoomin_transition's 20% growth, so a looser but still nonzero difference bound.
+        last_diff = np.abs(last.astype(int) - original.astype(int)).max()
+        self.assertGreater(last_diff, 0)
+
+    def test_pan_motions_preserve_geometry_and_move_across_the_clip(self):
+        for motion in (
+            video_effects.MOTION_PAN_LEFT,
+            video_effects.MOTION_PAN_RIGHT,
+            video_effects.MOTION_PAN_UP,
+            video_effects.MOTION_PAN_DOWN,
+        ):
+            with self.subTest(motion=motion):
+                clip = _gradient_clip(width=80, height=60, duration=2)
+                panned = video_effects.apply_camera_motion(clip, motion)
+
+                self.assertEqual(panned.size, clip.size)
+                self.assertEqual(panned.duration, clip.duration)
+
+                first = panned.get_frame(0)
+                last = panned.get_frame(clip.duration - 0.01)
+                self.assertGreater(
+                    np.abs(last.astype(int) - first.astype(int)).max(), 0
+                )
+
+                panned.close()
+                clip.close()
+
+
+class TestZoomPanFrame(unittest.TestCase):
+    def test_rejects_invalid_scale_factor(self):
+        frame = np.zeros((8, 8, 3), dtype=np.uint8)
+        with self.assertRaisesRegex(ValueError, "scale_factor"):
+            video_effects._zoom_pan_frame(frame, 0)
+
+    def test_pan_x_shifts_the_crop_window_left_to_right(self):
+        frame = _detail_frame(width=128, height=96)
+        left_edge = video_effects._zoom_pan_frame(frame, 1.2, pan_x=0.0, pan_y=0.5)
+        right_edge = video_effects._zoom_pan_frame(frame, 1.2, pan_x=1.0, pan_y=0.5)
+        self.assertGreater(
+            np.abs(left_edge.astype(int) - right_edge.astype(int)).max(), 0
+        )
+
+    def test_pan_has_no_effect_at_scale_factor_one(self):
+        # No zoom means no slack to pan across — the crop window is the whole frame
+        # regardless of pan_x/pan_y, matching _zoom_frame's identity behavior at 1x.
+        frame = _detail_frame(width=64, height=48)
+        result = video_effects._zoom_pan_frame(frame, 1.0, pan_x=0.0, pan_y=1.0)
+        np.testing.assert_array_equal(result, frame)
+
+    def test_centered_pan_matches_zoom_frame(self):
+        frame = _detail_frame(width=64, height=48)
+        centered = video_effects._zoom_pan_frame(frame, 1.3, pan_x=0.5, pan_y=0.5)
+        zoomed = video_effects._zoom_frame(frame, 1.3)
+        np.testing.assert_array_equal(centered, zoomed)
 
 
 class TestCartoonStyle(unittest.TestCase):

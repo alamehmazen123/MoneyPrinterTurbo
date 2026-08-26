@@ -480,6 +480,8 @@
     "Canva Source Help": "从你已连接的 Canva 账户获取图片（缩略图分辨率），并将其用作画面素材，采用与本地图片素材相同的 Ken-Burns 式处理。",
     "Canva Source Not Connected": "使用 Canva 视频来源前，请先连接你的 Canva 账户（设置 > Canva）。",
     "Transition Duration": "转场时长",
-    "Transition Duration Help": "相邻片段之间交叉淡化重叠的时长。这是真正的交叉淡化，而不是逐片段的淡入淡出——参见上方的“视频转场模式”设置。当某个片段太短、无法容纳完整重叠时会自动缩短。"
+    "Transition Duration Help": "相邻片段之间交叉淡化重叠的时长。这是真正的交叉淡化，而不是逐片段的淡入淡出——参见上方的“视频转场模式”设置。当某个片段太短、无法容纳完整重叠时会自动缩短。",
+    "Camera Motion": "镜头运动",
+    "Camera Motion Help": "为片段添加细腻的运镜效果——按片段加权随机选择静止、缓慢缩放或缓慢平移，而不是对每个片段套用同一种效果。关闭后画面完全静止。"
   }
 }

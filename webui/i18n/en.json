@@ -480,6 +480,8 @@
     "Canva Source Help": "Pulls images from your connected Canva account (thumbnail resolution) and uses them as visual material, same Ken-Burns-style treatment as local image materials.",
     "Canva Source Not Connected": "Connect your Canva account first (Settings > Canva) before using a Canva video source.",
     "Transition Duration": "Transition Duration",
-    "Transition Duration Help": "How long each crossfade overlap between adjacent clips lasts. A real cross-dissolve, not a per-clip fade — see the Video Transition Mode setting above. Automatically shortened for clips too short to fit the full overlap."
+    "Transition Duration Help": "How long each crossfade overlap between adjacent clips lasts. A real cross-dissolve, not a per-clip fade — see the Video Transition Mode setting above. Automatically shortened for clips too short to fit the full overlap.",
+    "Camera Motion": "Camera Motion",
+    "Camera Motion Help": "Adds subtle cinematic movement to clips — a weighted per-clip mix of static, slow zoom, and slow pan, rather than one effect applied to every clip. Turn off for a perfectly static look."
   }
 }

@@ -415,6 +415,8 @@
     "Canva Source Help": "Mengambil gambar dari akun Canva yang terhubung (resolusi thumbnail) dan menggunakannya sebagai materi visual, dengan perlakuan gaya Ken-Burns yang sama seperti materi gambar lokal.",
     "Canva Source Not Connected": "Hubungkan akun Canva Anda terlebih dahulu (Pengaturan > Canva) sebelum menggunakan sumber video Canva.",
     "Transition Duration": "Durasi Transisi",
-    "Transition Duration Help": "Berapa lama overlap crossfade antara klip yang berdekatan berlangsung. Crossfade sungguhan, bukan fade per klip — lihat pengaturan Mode Transisi Video di atas. Otomatis dipersingkat jika sebuah klip terlalu pendek untuk overlap penuh."
+    "Transition Duration Help": "Berapa lama overlap crossfade antara klip yang berdekatan berlangsung. Crossfade sungguhan, bukan fade per klip — lihat pengaturan Mode Transisi Video di atas. Otomatis dipersingkat jika sebuah klip terlalu pendek untuk overlap penuh.",
+    "Camera Motion": "Gerakan Kamera",
+    "Camera Motion Help": "Menambahkan gerakan sinematik halus ke klip — campuran berbobot per klip antara statis, zoom lambat, dan pan lambat, alih-alih satu efek yang diterapkan ke semua klip. Nonaktifkan untuk tampilan yang benar-benar statis."
   }
 }

@@ -415,6 +415,8 @@
     "Canva Source Help": "Obtiene imágenes de tu cuenta de Canva conectada (resolución de miniatura) y las usa como material visual, con el mismo tratamiento estilo Ken Burns que los materiales de imagen locales.",
     "Canva Source Not Connected": "Conecta primero tu cuenta de Canva (Configuración > Canva) antes de usar una fuente de video de Canva.",
     "Transition Duration": "Duración de la Transición",
-    "Transition Duration Help": "Cuánto dura la superposición de fundido cruzado entre clips adyacentes. Un fundido cruzado real, no un fundido por clip — consulta la configuración Modo de Transición de Video de arriba. Se acorta automáticamente si un clip es demasiado corto para la superposición completa."
+    "Transition Duration Help": "Cuánto dura la superposición de fundido cruzado entre clips adyacentes. Un fundido cruzado real, no un fundido por clip — consulta la configuración Modo de Transición de Video de arriba. Se acorta automáticamente si un clip es demasiado corto para la superposición completa.",
+    "Camera Motion": "Movimiento de cámara",
+    "Camera Motion Help": "Añade un sutil movimiento cinematográfico a los clips: una mezcla ponderada por clip de estático, zoom lento y paneo lento, en lugar de aplicar un único efecto a todos los clips. Desactívalo para una imagen totalmente estática."
   }
 }

@@ -1,3 +1,4 @@
+import random
 from typing import Optional
 
 import cv2
@@ -83,13 +84,21 @@ def slideout_transition(clip: Clip, t: float, side: str) -> Clip:
 _ZOOM_MAX_SCALE = 1.2
 
 
-def _zoom_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray:
-    """使用亚像素中心裁剪实现无黑边且稳定的缩放效果。
+def _zoom_pan_frame(
+    frame: np.ndarray,
+    scale_factor: float,
+    pan_x: float = 0.5,
+    pan_y: float = 0.5,
+) -> np.ndarray:
+    """使用亚像素裁剪实现无黑边且稳定的缩放/平移效果。
 
     不能先把裁剪宽高转换为整数：缩放比例连续变化时，整数边界会按不同步长跳动，
     并在奇偶尺寸切换时改变半像素采样相位，最终表现为画面抖动。Pillow 的 EXTENT
-    变换可以直接接收浮点边界，在固定输出画布上完成亚像素采样；左右、上下边界
-    始终围绕同一个浮点中心对称，因此适用于整段视频持续缓慢缩放的场景。
+    变换可以直接接收浮点边界，在固定输出画布上完成亚像素采样。
+
+    pan_x/pan_y 是裁剪窗口在 scale_factor 留出的可平移范围内的位置（0=贴左/上边缘，
+    1=贴右/下边缘，0.5=居中，即 _zoom_frame 原有的居中裁剪）。scale_factor=1 时没有
+    可平移的余量，画面等于原始输入，与 pan_x/pan_y 取值无关。
     """
     if scale_factor <= 0:
         raise ValueError("scale_factor must be greater than zero")
@@ -101,8 +110,8 @@ def _zoom_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray:
     height, width = frame.shape[:2]
     crop_width = width / scale_factor
     crop_height = height / scale_factor
-    left = (width - crop_width) / 2
-    top = (height - crop_height) / 2
+    left = (width - crop_width) * pan_x
+    top = (height - crop_height) * pan_y
     right = left + crop_width
     bottom = top + crop_height
 
@@ -117,6 +126,11 @@ def _zoom_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray:
         resample=Image.Resampling.BILINEAR,
     )
     return np.asarray(transformed)
+
+
+def _zoom_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray:
+    """居中裁剪的缩放效果，等价于 _zoom_pan_frame(frame, scale_factor, 0.5, 0.5)。"""
+    return _zoom_pan_frame(frame, scale_factor)
 
 
 def zoomin_transition(clip: Clip, t: float) -> Clip:
@@ -146,6 +160,94 @@ def zoomout_transition(clip: Clip, t: float) -> Clip:
         return _zoom_frame(get_frame(current_time), scale_factor)
 
     return clip.transform(scale_effect)
+
+
+# ---------------------------------------------------------------------------
+# Cinematic camera motion (video-quality roadmap Release 2, Phase 3)
+#
+# Applying zoom/pan to every clip is itself a recognizable "AI video" tell, so this is a
+# per-clip weighted pick rather than a treatment applied uniformly. Reuses _zoom_pan_frame
+# (already proven stable/flicker-free for zoomin_transition/zoomout_transition above) as the
+# shared low-level primitive for both the zoom and pan treatments.
+# ---------------------------------------------------------------------------
+
+MOTION_STATIC = "static"
+MOTION_ZOOM = "zoom"
+MOTION_PAN_LEFT = "pan_left"
+MOTION_PAN_RIGHT = "pan_right"
+MOTION_PAN_UP = "pan_up"
+MOTION_PAN_DOWN = "pan_down"
+
+# ~40% static, ~40% slow zoom, ~20% slow pan (split evenly across all four pan directions).
+_MOTION_WEIGHTS = {
+    MOTION_STATIC: 0.40,
+    MOTION_ZOOM: 0.40,
+    MOTION_PAN_LEFT: 0.05,
+    MOTION_PAN_RIGHT: 0.05,
+    MOTION_PAN_UP: 0.05,
+    MOTION_PAN_DOWN: 0.05,
+}
+
+# A "slow zoom" per the roadmap: 2-5% growth over the whole clip, distinctly more subtle than
+# the 20%-over-one-second zoomin_transition above (that one was tuned as a bold, brief
+# clip-boundary transition, not an ambient per-clip camera move).
+_MOTION_ZOOM_MIN_RATIO = 1.02
+_MOTION_ZOOM_MAX_RATIO = 1.05
+
+# Fixed overscan for the pan treatments: just enough slack to slide the crop window across the
+# frame at a constant, subtle zoom level without ever exposing the source's edge.
+_MOTION_PAN_OVERSCAN_RATIO = 1.08
+
+_MOTION_PAN_AXES = {
+    MOTION_PAN_LEFT: ("x", 1.0, 0.0),
+    MOTION_PAN_RIGHT: ("x", 0.0, 1.0),
+    MOTION_PAN_UP: ("y", 1.0, 0.0),
+    MOTION_PAN_DOWN: ("y", 0.0, 1.0),
+}
+
+
+def pick_camera_motion(rng: Optional[random.Random] = None) -> str:
+    """Weighted per-clip motion pick — see _MOTION_WEIGHTS. Accepts a random.Random instance
+    for deterministic tests; defaults to the module-level random state."""
+    rng = rng or random
+    motions = list(_MOTION_WEIGHTS.keys())
+    weights = list(_MOTION_WEIGHTS.values())
+    return rng.choices(motions, weights=weights, k=1)[0]
+
+
+def apply_camera_motion(clip: Clip, motion: str, rng: Optional[random.Random] = None) -> Clip:
+    """Applies one of pick_camera_motion()'s treatments across the full clip. Output frame size
+    always matches the input's — safe to call after a cover-crop resize, before handing the
+    clip to the xfade concat step. Unrecognized motion values (including MOTION_STATIC) return
+    the clip unchanged."""
+    if motion == MOTION_ZOOM:
+        rng = rng or random
+        duration = max(clip.duration, 0.001)
+        end_scale = rng.uniform(_MOTION_ZOOM_MIN_RATIO, _MOTION_ZOOM_MAX_RATIO)
+
+        def zoom_effect(get_frame, t):
+            progress = min(max(t / duration, 0), 1)
+            scale_factor = 1 + (end_scale - 1) * progress
+            return _zoom_pan_frame(get_frame(t), scale_factor)
+
+        return clip.transform(zoom_effect)
+
+    pan_axis_start_end = _MOTION_PAN_AXES.get(motion)
+    if pan_axis_start_end is None:
+        return clip
+    pan_axis, pan_start, pan_end = pan_axis_start_end
+    duration = max(clip.duration, 0.001)
+
+    def pan_effect(get_frame, t):
+        progress = min(max(t / duration, 0), 1)
+        pan_value = pan_start + (pan_end - pan_start) * progress
+        pan_x = pan_value if pan_axis == "x" else 0.5
+        pan_y = pan_value if pan_axis == "y" else 0.5
+        return _zoom_pan_frame(
+            get_frame(t), _MOTION_PAN_OVERSCAN_RATIO, pan_x=pan_x, pan_y=pan_y
+        )
+
+    return clip.transform(pan_effect)
 
 
 # ---------------------------------------------------------------------------

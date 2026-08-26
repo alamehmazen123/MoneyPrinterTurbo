@@ -415,6 +415,8 @@
     "Canva Source Help": "Ruft Bilder aus deinem verbundenen Canva-Konto ab (Vorschauauflösung) und verwendet sie als visuelles Material — dieselbe Ken-Burns-Behandlung wie bei lokalen Bildmaterialien.",
     "Canva Source Not Connected": "Verbinde zuerst dein Canva-Konto (Einstellungen > Canva), bevor du eine Canva-Videoquelle verwendest.",
     "Transition Duration": "Übergangsdauer",
-    "Transition Duration Help": "Wie lange die Überblendung zwischen benachbarten Clips dauert. Eine echte Überblendung, kein Fade pro Clip — siehe die Einstellung „Videoübergangsmodus“ oben. Wird automatisch verkürzt, wenn ein Clip zu kurz für die volle Überlappung ist."
+    "Transition Duration Help": "Wie lange die Überblendung zwischen benachbarten Clips dauert. Eine echte Überblendung, kein Fade pro Clip — siehe die Einstellung „Videoübergangsmodus“ oben. Wird automatisch verkürzt, wenn ein Clip zu kurz für die volle Überlappung ist.",
+    "Camera Motion": "Kamerabewegung",
+    "Camera Motion Help": "Fügt Clips eine dezente filmische Bewegung hinzu — eine gewichtete Mischung aus Stillstand, langsamem Zoom und langsamem Schwenk pro Clip, statt eines einzigen Effekts für alle Clips. Deaktivieren für ein vollständig statisches Bild."
   }
 }

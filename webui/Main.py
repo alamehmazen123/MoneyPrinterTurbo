@@ -4272,6 +4272,21 @@ def _render_video_settings(panel, params):
                     "ui", "transition_duration", params.transition_duration
                 )
 
+            # 镜头运动（视频质量路线图 Phase 3）：按片段加权随机选择静止/缓慢缩放/缓慢
+            # 平移，而不是对每个片段套用同一种效果——那样反而是明显的"AI 视频"标志。
+            st.session_state.setdefault(
+                "video_motion_enabled_checkbox",
+                _saved_ui_bool("video_motion_enabled", True),
+            )
+            params.video_motion_enabled = st.checkbox(
+                tr("Camera Motion"),
+                help=tr("Camera Motion Help"),
+                key="video_motion_enabled_checkbox",
+            )
+            _set_runtime_config(
+                "ui", "video_motion_enabled", params.video_motion_enabled
+            )
+
             # 卡通风格滤镜
             video_cartoon_styles = [
                 (tr("No Cartoon Effect"), VideoCartoonStyle.none.value),

@@ -1075,6 +1075,10 @@ class TestVideoService(unittest.TestCase):
                     video_concat_mode=vd.VideoConcatMode.random,
                     max_clip_duration=max_clip_duration,
                     clip_speed=clip_speed,
+                    # This helper's fake clip only stubs subclipped/with_speed_scaled/close —
+                    # camera motion (Phase 3) is orthogonal to what it verifies (source-range/
+                    # speed math), so keep it off rather than widening the fake's surface.
+                    motion_enabled=False,
                 )
 
         return source_ranges, written_durations
@@ -1158,6 +1162,10 @@ class TestVideoService(unittest.TestCase):
                                     video_concat_mode=vd.VideoConcatMode.sequential,
                                     video_transition_mode=None,
                                     max_clip_duration=10,
+                                    # This fake clip only stubs subclipped() — camera motion
+                                    # (Phase 3) is orthogonal to what this test verifies (the
+                                    # safety-margin clip count), so keep it off.
+                                    motion_enabled=False,
                                 )
 
         self.assertEqual(result_path, combined_video_path)

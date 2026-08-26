@@ -415,6 +415,8 @@
     "Canva Source Help": "Lấy hình ảnh từ tài khoản Canva đã kết nối của bạn (độ phân giải hình thu nhỏ) và sử dụng chúng làm tư liệu hình ảnh, cùng kiểu xử lý Ken-Burns như tư liệu hình ảnh cục bộ.",
     "Canva Source Not Connected": "Hãy kết nối tài khoản Canva của bạn trước (Cài đặt > Canva) trước khi dùng nguồn video Canva.",
     "Transition Duration": "Thời Lượng Chuyển Cảnh",
-    "Transition Duration Help": "Thời gian chồng lấp hòa tan chéo giữa các đoạn clip liền kề kéo dài bao lâu. Đây là hòa tan chéo thực sự, không phải hiệu ứng mờ dần cho từng clip riêng lẻ — xem cài đặt Chế Độ Chuyển Cảnh Video ở trên. Tự động rút ngắn nếu một clip quá ngắn để chứa toàn bộ phần chồng lấp."
+    "Transition Duration Help": "Thời gian chồng lấp hòa tan chéo giữa các đoạn clip liền kề kéo dài bao lâu. Đây là hòa tan chéo thực sự, không phải hiệu ứng mờ dần cho từng clip riêng lẻ — xem cài đặt Chế Độ Chuyển Cảnh Video ở trên. Tự động rút ngắn nếu một clip quá ngắn để chứa toàn bộ phần chồng lấp.",
+    "Camera Motion": "Chuyển động máy quay",
+    "Camera Motion Help": "Thêm chuyển động điện ảnh tinh tế cho các đoạn clip — kết hợp có trọng số theo từng clip giữa tĩnh, zoom chậm và lia máy chậm, thay vì áp dụng một hiệu ứng duy nhất cho mọi clip. Tắt để có hình ảnh hoàn toàn tĩnh."
   }
 }

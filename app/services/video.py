@@ -776,9 +776,10 @@ def _prepare_clip_for_slot(
     max_clip_duration: int,
     output_path: str,
     cartoon_style: Optional[str] = None,
+    motion_enabled: bool = True,
 ) -> Optional["SubClippedVideoClip"]:
     """Renders one subclip into its final on-screen form — subclip, speed, cover-crop resize,
-    cartoon style, max-duration cap — and writes it to output_path. Factored out of
+    camera motion, cartoon style, max-duration cap — and writes it to output_path. Factored out of
     combine_videos()'s main assembly loop so the post-generation Edit feature's replace-clip
     flow (task.py's regenerate_clip) can put a new piece of footage through the *exact* same
     visual pipeline as an originally-generated clip, rather than duplicating this logic.
@@ -823,6 +824,13 @@ def _prepare_clip_for_slot(
                     width=video_width,
                     height=video_height,
                 )
+
+        if motion_enabled:
+            # Cinematic camera motion (roadmap Phase 3): applied after the cover-crop resize so
+            # the motion's own crop window operates on a frame already at the fixed target
+            # size, keeping every clip's output dimensions identical for the xfade concat step.
+            motion = video_effects.pick_camera_motion()
+            clip = video_effects.apply_camera_motion(clip, motion)
 
         clip = video_effects.apply_cartoon_style(clip, cartoon_style)
 
@@ -887,6 +895,7 @@ def combine_videos(
     clip_speed: float = 1.0,
     video_cartoon_style: VideoCartoonStyle = None,
     transition_duration: float = 0.35,
+    motion_enabled: bool = True,
 ) -> Tuple[str, List[dict]]:
     audio_clip = AudioFileClip(audio_file)
     try:
@@ -992,6 +1001,7 @@ def combine_videos(
             max_clip_duration,
             clip_file,
             cartoon_style=cartoon_style_value,
+            motion_enabled=motion_enabled,
         )
         if prepared is None:
             continue
