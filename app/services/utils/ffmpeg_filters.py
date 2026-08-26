@@ -373,3 +373,27 @@ def build_ducking_filter(
         for start, end in speech_windows
     ]
     return ",".join(clauses)
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: pacing variation — randomizes each clip's hold length around a configured average
+# instead of every clip landing at exactly the same duration, breaking the metronomic "every cut
+# is exactly N seconds" rhythm real edited video doesn't have.
+# ---------------------------------------------------------------------------
+
+PACING_VARIATION = 0.3
+_MIN_CLIP_HOLD_SECONDS = 0.5
+
+
+def pick_clip_hold_duration(
+    average_duration: float,
+    rng: random.Random | None = None,
+    variation: float = PACING_VARIATION,
+) -> float:
+    """Returns one clip's hold length, randomized within +/-variation of average_duration —
+    e.g. variation=0.3 (the default) picks uniformly from [0.7, 1.3] * average_duration. Never
+    returns less than _MIN_CLIP_HOLD_SECONDS, even at the extreme low end of the random range or
+    for a tiny average_duration."""
+    rng = rng or random
+    factor = rng.uniform(1 - variation, 1 + variation)
+    return max(average_duration * factor, _MIN_CLIP_HOLD_SECONDS)

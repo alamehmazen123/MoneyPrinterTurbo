@@ -301,6 +301,31 @@ class TestMergeSpeechWindows(unittest.TestCase):
         self.assertEqual(result, [(1.0, 2.0), (2.5, 3.0)])
 
 
+class TestPickClipHoldDuration(unittest.TestCase):
+    def test_stays_within_the_requested_variation_band(self):
+        for seed in range(50):
+            duration = ff.pick_clip_hold_duration(5.0, rng=random.Random(seed))
+            self.assertGreaterEqual(duration, 5.0 * 0.7 - 1e-9)
+            self.assertLessEqual(duration, 5.0 * 1.3 + 1e-9)
+
+    def test_varies_across_calls_rather_than_returning_a_constant(self):
+        rng = random.Random(1)
+        durations = {ff.pick_clip_hold_duration(5.0, rng=rng) for _ in range(20)}
+        self.assertGreater(len(durations), 1)
+
+    def test_never_returns_less_than_the_minimum_floor(self):
+        # A tiny average (e.g. a near-exhausted source clip) combined with the low end of the
+        # random range must not collapse to a near-zero or negative hold duration.
+        duration = ff.pick_clip_hold_duration(0.1, rng=random.Random(2))
+        self.assertGreaterEqual(duration, ff._MIN_CLIP_HOLD_SECONDS)
+
+    def test_respects_a_custom_variation_band(self):
+        for seed in range(20):
+            duration = ff.pick_clip_hold_duration(10.0, rng=random.Random(seed), variation=0.1)
+            self.assertGreaterEqual(duration, 10.0 * 0.9 - 1e-9)
+            self.assertLessEqual(duration, 10.0 * 1.1 + 1e-9)
+
+
 class TestBuildDuckingFilter(unittest.TestCase):
     def test_empty_windows_returns_empty_string(self):
         self.assertEqual(ff.build_ducking_filter([]), "")

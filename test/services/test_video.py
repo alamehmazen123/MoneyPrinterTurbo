@@ -1,11 +1,12 @@
 import os
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1156,6 +1157,7 @@ class TestVideoService(unittest.TestCase):
         audio_duration,
         clip_speed,
         max_clip_duration=3,
+        pacing_rng=None,
     ):
         """使用轻量假视频记录 combine_videos 实际读取的源时间范围。"""
 
@@ -1195,30 +1197,62 @@ class TestVideoService(unittest.TestCase):
         def _capture_written_clip(clip, *_args, **_kwargs):
             written_durations.append(clip.duration)
 
+        patches = [
+            patch.object(vd, "AudioFileClip", return_value=_FakeAudioClip()),
+            patch.object(
+                vd,
+                "_open_video_clip_quietly",
+                side_effect=_open_fake_video_clip,
+            ),
+            patch.object(
+                vd,
+                "_write_videofile_with_codec_fallback",
+                side_effect=_capture_written_clip,
+            ),
+            # random 模式默认会打乱同一源视频的切片。这里保持生成顺序，
+            # 才能精确验证相邻源时间段是否连续。
+            patch.object(
+                vd,
+                "_prioritize_unique_source_clips",
+                side_effect=lambda subclipped_items, concat_mode: subclipped_items,
+            ),
+            patch.object(vd, "concat_video_clips_with_ffmpeg"),
+            patch.object(vd, "delete_files"),
+        ]
+        # Pacing variation (Phase 7) randomizes each segment's length — orthogonal to what most
+        # callers of this helper verify (exact speed-scaling math), so pin it to a no-op (return
+        # the average unchanged) by default rather than asserting against a random draw. Callers
+        # that want to exercise the variation itself pass a seeded local random.Random — never
+        # global random.seed(), which would leak into unrelated tests running in this process.
+        if pacing_rng is None:
+            patches.append(
+                patch.object(
+                    vd.ffmpeg_filters,
+                    "pick_clip_hold_duration",
+                    side_effect=lambda average, *_args, **_kwargs: average,
+                )
+            )
+        else:
+            # Replicates pick_clip_hold_duration's own math directly (rather than delegating to
+            # the real function) — patch.object mutates the attribute on the shared module
+            # object, so calling through vd.ffmpeg_filters (or any other reference to the same
+            # module) from inside this side_effect would recurse into the mock itself.
+            patches.append(
+                patch.object(
+                    vd.ffmpeg_filters,
+                    "pick_clip_hold_duration",
+                    side_effect=lambda average, *_args, **_kwargs: max(
+                        average * pacing_rng.uniform(0.7, 1.3),
+                        vd.ffmpeg_filters._MIN_CLIP_HOLD_SECONDS,
+                    ),
+                )
+            )
+
         with tempfile.TemporaryDirectory() as temp_dir:
             combined_video_path = os.path.join(temp_dir, "combined.mp4")
-            with (
-                patch.object(vd, "AudioFileClip", return_value=_FakeAudioClip()),
-                patch.object(
-                    vd,
-                    "_open_video_clip_quietly",
-                    side_effect=_open_fake_video_clip,
-                ),
-                patch.object(
-                    vd,
-                    "_write_videofile_with_codec_fallback",
-                    side_effect=_capture_written_clip,
-                ),
-                # random 模式默认会打乱同一源视频的切片。这里保持生成顺序，
-                # 才能精确验证相邻源时间段是否连续。
-                patch.object(
-                    vd,
-                    "_prioritize_unique_source_clips",
-                    side_effect=lambda subclipped_items, concat_mode: subclipped_items,
-                ),
-                patch.object(vd, "concat_video_clips_with_ffmpeg"),
-                patch.object(vd, "delete_files"),
-            ):
+            with ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
                 vd.combine_videos(
                     combined_video_path=combined_video_path,
                     video_paths=["clip.mp4"],
@@ -1259,6 +1293,35 @@ class TestVideoService(unittest.TestCase):
 
         self.assertEqual(source_ranges, [(0, 6.0)])
         self.assertEqual(written_durations, [3.0])
+
+    def test_combine_videos_varies_clip_hold_durations_around_the_configured_average(self):
+        """video-quality roadmap Phase 7: without pinning pick_clip_hold_duration to a no-op
+        (unlike the speed-math tests above), a long enough source should get chunked into
+        segments of varying length — not the old "every cut is exactly N seconds" behavior —
+        while staying contiguous (no skipped or overlapping source frames). Uses a local seeded
+        random.Random rather than global random.seed(), which would leak into unrelated tests
+        sharing this process."""
+        source_ranges, _written_durations = self._capture_source_ranges_for_clip_speed(
+            source_duration=30.0,
+            audio_duration=25.0,
+            clip_speed=1.0,
+            max_clip_duration=3,
+            pacing_rng=random.Random(1234),
+        )
+
+        self.assertGreater(len(source_ranges), 3)
+        for (_, prev_end), (next_start, _) in zip(source_ranges, source_ranges[1:]):
+            self.assertEqual(prev_end, next_start)
+
+        segment_lengths = {round(end - start, 6) for start, end in source_ranges[:-1]}
+        self.assertGreater(
+            len(segment_lengths), 1,
+            "expected varied segment lengths, got the same duration every time",
+        )
+        for start, end in source_ranges[:-1]:
+            length = end - start
+            self.assertGreaterEqual(length, 3.0 * 0.7 - 1e-6)
+            self.assertLessEqual(length, 3.0 * 1.3 + 1e-6)
 
     def test_combine_videos_keeps_small_duration_safety_margin(self):
         """

@@ -793,7 +793,7 @@ def _prepare_clip_for_slot(
     video_width: int,
     video_height: int,
     normalized_clip_speed: float,
-    max_clip_duration: int,
+    max_clip_duration: float,
     output_path: str,
     cartoon_style: Optional[str] = None,
     motion_enabled: bool = True,
@@ -961,6 +961,10 @@ def combine_videos(
     # 仍固定读取 3 秒再慢放、裁剪，下一段却从源视频第 3 秒开始，会跳过中间
     # 1.5 秒画面。该计算同时保证不同速度下的源时间线连续且无重叠。
     source_clip_duration = max_clip_duration * normalized_clip_speed
+    # Pacing variation (roadmap Phase 7): _prepare_clip_for_slot's own safety cap has to widen
+    # to match, or every clip picked above the average would just get truncated straight back
+    # down to max_clip_duration, silently undoing half of pick_clip_hold_duration's spread.
+    clip_hold_ceiling = max_clip_duration * (1 + ffmpeg_filters.PACING_VARIATION)
     output_dir = os.path.dirname(combined_video_path)
 
     aspect = VideoAspect(video_aspect)
@@ -978,7 +982,12 @@ def combine_videos(
         start_time = 0
 
         while start_time < clip_duration:
-            end_time = min(start_time + source_clip_duration, clip_duration)
+            # Pacing variation (roadmap Phase 7): randomize each segment's hold length around
+            # the configured average instead of every cut landing at exactly the same duration
+            # — breaks the metronomic "every cut is exactly N seconds" rhythm real edited video
+            # doesn't have.
+            target_source_duration = ffmpeg_filters.pick_clip_hold_duration(source_clip_duration)
+            end_time = min(start_time + target_source_duration, clip_duration)
 
             # 保留所有有效分段。
             # 这样既不会丢掉“整段视频本身就短于 max_clip_duration”的素材，
@@ -1033,7 +1042,7 @@ def combine_videos(
             video_width,
             video_height,
             normalized_clip_speed,
-            max_clip_duration,
+            clip_hold_ceiling,
             clip_file,
             cartoon_style=cartoon_style_value,
             motion_enabled=motion_enabled,
