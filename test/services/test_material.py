@@ -1,4 +1,5 @@
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,65 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from app.config import config
 from app.services import material
+
+
+class TestDeliberateOpeningShot(unittest.TestCase):
+    """_reorder_with_deliberate_opening_shot() — video-quality roadmap Phase 9."""
+
+    def _item(self, url, search_term=None):
+        item = material.MaterialInfo()
+        item.url = url
+        item.source_info = {"search_term": search_term} if search_term else {}
+        return item
+
+    def test_pins_the_first_term_match_to_slot_zero(self):
+        items = [
+            self._item("a", "beach"),
+            self._item("b", "sunset"),
+            self._item("c", "sunset"),
+            self._item("d", "beach"),
+        ]
+        for seed in range(20):
+            result = material._reorder_with_deliberate_opening_shot(
+                list(items), ["sunset", "beach"], rng=random.Random(seed)
+            )
+            self.assertEqual(result[0].source_info["search_term"], "sunset")
+
+    def test_preserves_the_full_candidate_set(self):
+        items = [self._item(str(i), "beach") for i in range(5)]
+        result = material._reorder_with_deliberate_opening_shot(
+            list(items), ["beach"], rng=random.Random(1)
+        )
+        self.assertEqual(
+            sorted(item.url for item in result), sorted(item.url for item in items)
+        )
+
+    def test_falls_back_to_plain_shuffle_with_no_search_terms(self):
+        items = [self._item(str(i)) for i in range(5)]
+        result = material._reorder_with_deliberate_opening_shot(
+            list(items), [], rng=random.Random(2)
+        )
+        self.assertEqual(len(result), 5)
+
+    def test_falls_back_to_plain_shuffle_when_no_candidate_matches_first_term(self):
+        # The first term's own results were all filtered out upstream (e.g. aspect mismatch) —
+        # nothing to prefer, so this must not raise and must still return every candidate.
+        items = [self._item(str(i), "beach") for i in range(4)]
+        result = material._reorder_with_deliberate_opening_shot(
+            list(items), ["nonexistent-term", "beach"], rng=random.Random(3)
+        )
+        self.assertEqual(len(result), 4)
+
+    def test_ignores_items_with_non_dict_source_info(self):
+        # A test double or third-party extension might leave source_info as None/a non-dict —
+        # must be treated as "no known search term" rather than raising.
+        odd_item = self._item("odd")
+        odd_item.source_info = None
+        items = [odd_item, self._item("normal", "beach")]
+        result = material._reorder_with_deliberate_opening_shot(
+            list(items), ["beach"], rng=random.Random(4)
+        )
+        self.assertEqual(result[0].url, "normal")
 
 
 class TestMaterialTlsVerification(unittest.TestCase):
@@ -1117,6 +1177,98 @@ class TestCoverrProvider(unittest.TestCase):
             )
 
         self.assertEqual(result, ["/tmp/vid-0.mp4", "/tmp/vid-2.mp4"])
+
+    def test_download_videos_prefers_first_search_term_as_opening_shot(self):
+        """video-quality roadmap Phase 9: with concat_mode=random, the first downloaded clip
+        should always match the first (most salient) search term, regardless of how the rest of
+        the candidates shuffle — the opening shot shouldn't be left to chance like every other
+        slot."""
+        config.app.pop("material_directory", None)
+        config.proxy.clear()
+
+        def fake_search(search_term, minimum_duration, video_aspect):
+            items = []
+            for i in range(3):
+                item = material.MaterialInfo()
+                item.provider = "pexels"
+                item.url = f"https://example.com/{search_term}-{i}.mp4"
+                item.duration = 5
+                item.source_info = {}
+                items.append(item)
+            return items
+
+        def fake_save(video_url, save_dir=""):
+            return f"/tmp/{video_url.rsplit('/', 1)[-1]}"
+
+        with patch(
+            "app.services.material.search_videos_pexels",
+            side_effect=fake_search,
+        ), patch(
+            "app.services.material.save_video",
+            side_effect=fake_save,
+        ), patch(
+            "app.services.material.material_cache.load_material_search_cache",
+            return_value=None,
+        ), patch(
+            "app.services.material.material_cache.save_material_search_cache",
+        ):
+            result = material.download_videos(
+                task_id="t-opening-shot",
+                search_terms=["sunset", "beach"],
+                source="pexels",
+                video_concat_mode="random",
+                audio_duration=100,
+                max_clip_duration=5,
+            )
+
+        self.assertTrue(
+            result[0].startswith("/tmp/sunset-"),
+            f"expected the opening shot to match the first search term, got: {result[0]}",
+        )
+
+    def test_download_videos_opening_shot_falls_back_gracefully_when_first_term_has_no_hits(
+        self,
+    ):
+        """The first search term returning nothing (or all filtered out) must not break the
+        rest of the download — it just falls back to a plain shuffle."""
+        config.app.pop("material_directory", None)
+        config.proxy.clear()
+
+        def fake_search(search_term, minimum_duration, video_aspect):
+            if search_term == "sunset":
+                return []
+            item = material.MaterialInfo()
+            item.provider = "pexels"
+            item.url = f"https://example.com/{search_term}.mp4"
+            item.duration = 5
+            item.source_info = {}
+            return [item]
+
+        def fake_save(video_url, save_dir=""):
+            return f"/tmp/{video_url.rsplit('/', 1)[-1]}"
+
+        with patch(
+            "app.services.material.search_videos_pexels",
+            side_effect=fake_search,
+        ), patch(
+            "app.services.material.save_video",
+            side_effect=fake_save,
+        ), patch(
+            "app.services.material.material_cache.load_material_search_cache",
+            return_value=None,
+        ), patch(
+            "app.services.material.material_cache.save_material_search_cache",
+        ):
+            result = material.download_videos(
+                task_id="t-opening-shot-fallback",
+                search_terms=["sunset", "beach"],
+                source="pexels",
+                video_concat_mode="random",
+                audio_duration=100,
+                max_clip_duration=5,
+            )
+
+        self.assertEqual(result, ["/tmp/beach.mp4"])
 
 
 class TestDownloadVideosTriggersAutoCacheCleanup(unittest.TestCase):

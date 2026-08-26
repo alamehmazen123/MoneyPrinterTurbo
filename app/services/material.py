@@ -1139,6 +1139,43 @@ def _search_videos_with_cache(
         return items
 
 
+def _reorder_with_deliberate_opening_shot(
+    items: List[MaterialInfo],
+    search_terms: List[str],
+    rng: random.Random | None = None,
+) -> List[MaterialInfo]:
+    """Deliberate opening shot (video-quality roadmap Phase 9): the first 2-3 seconds decide
+    retention, so slot 1 shouldn't be left to the same shuffle as every other slot. Pins the
+    first candidate matching the first search term (the most salient script segment, opening
+    the video) to slot 0, then shuffles every other candidate behind it. Falls back to a plain
+    shuffle when there's no search term to prefer, or no candidate happens to match it (e.g. its
+    own results were all filtered out earlier) — mutates and returns items either way, matching
+    the plain random.shuffle() call this replaces."""
+    rng = rng or random
+    if not search_terms:
+        rng.shuffle(items)
+        return items
+
+    first_term = search_terms[0]
+    opening_index = next(
+        (
+            i
+            for i, item in enumerate(items)
+            if isinstance(item.source_info, dict)
+            and item.source_info.get("search_term") == first_term
+        ),
+        None,
+    )
+    if opening_index is None:
+        rng.shuffle(items)
+        return items
+
+    opening_item = items.pop(opening_index)
+    rng.shuffle(items)
+    items.insert(0, opening_item)
+    return items
+
+
 def _compute_video_representative_hash(video_path: str) -> int | None:
     """Perceptual hash (dHash) of a downloaded candidate clip's midpoint frame, for near-
     duplicate detection (video-quality roadmap Phase 8). Returns None on any failure (corrupt
@@ -1255,7 +1292,9 @@ def download_videos(
 
     concat_mode_value = getattr(video_concat_mode, "value", video_concat_mode)
     if concat_mode_value == VideoConcatMode.random.value:
-        random.shuffle(valid_video_items)
+        valid_video_items = _reorder_with_deliberate_opening_shot(
+            valid_video_items, search_terms
+        )
 
     total_duration = 0.0
     # Near-duplicate detection (roadmap Phase 8): perceptual hashes of clips already accepted
