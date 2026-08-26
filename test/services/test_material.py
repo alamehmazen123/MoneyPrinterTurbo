@@ -1068,6 +1068,56 @@ class TestCoverrProvider(unittest.TestCase):
         # 3. 返回值正确
         self.assertEqual(result, ["/tmp/coverr-saved.mp4"])
 
+    def test_download_videos_skips_near_duplicate_candidates(self):
+        """video-quality roadmap Phase 8: a candidate whose representative-frame hash is a
+        near-duplicate of one already accepted for this video is skipped in favor of the next
+        candidate, so the same shot doesn't fill two slots in one render."""
+        config.app.pop("material_directory", None)
+        config.proxy.clear()
+
+        items = []
+        for i in range(3):
+            item = material.MaterialInfo()
+            item.provider = "pexels"
+            item.url = f"https://example.com/video-{i}.mp4"
+            item.duration = 5
+            items.append(item)
+
+        saved_paths = ["/tmp/vid-0.mp4", "/tmp/vid-1.mp4", "/tmp/vid-2.mp4"]
+        # vid-1's hash is a near-duplicate of vid-0's (distance 2, well under the default
+        # threshold of 8); vid-2's hash is unrelated (large distance) and must be accepted.
+        hashes = {
+            "/tmp/vid-0.mp4": 0b0000_0000,
+            "/tmp/vid-1.mp4": 0b0000_0011,
+            "/tmp/vid-2.mp4": 0xFFFF_FFFF_FFFF_0000,
+        }
+
+        with patch(
+            "app.services.material.search_videos_pexels",
+            return_value=items,
+        ), patch(
+            "app.services.material.save_video",
+            side_effect=saved_paths,
+        ), patch(
+            "app.services.material.material_cache.load_material_search_cache",
+            return_value=None,
+        ), patch(
+            "app.services.material.material_cache.save_material_search_cache",
+        ), patch(
+            "app.services.material._compute_video_representative_hash",
+            side_effect=lambda path: hashes[path],
+        ):
+            result = material.download_videos(
+                task_id="t-dedup",
+                search_terms=["nature"],
+                source="pexels",
+                video_concat_mode="sequential",
+                audio_duration=100,
+                max_clip_duration=5,
+            )
+
+        self.assertEqual(result, ["/tmp/vid-0.mp4", "/tmp/vid-2.mp4"])
+
 
 class TestDownloadVideosTriggersAutoCacheCleanup(unittest.TestCase):
     """download_videos() must trigger the throttled automatic video-cache eviction

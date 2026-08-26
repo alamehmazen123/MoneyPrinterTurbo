@@ -14,6 +14,7 @@ from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect, VideoConcatMode
 from app.services import cache_manager, material_cache, task_artifacts
 from app.services import canva as canva_service
+from app.services.utils import frame_hash
 from app.utils import utils
 
 # Thread-safe counter for API key rotation
@@ -1138,6 +1139,26 @@ def _search_videos_with_cache(
         return items
 
 
+def _compute_video_representative_hash(video_path: str) -> int | None:
+    """Perceptual hash (dHash) of a downloaded candidate clip's midpoint frame, for near-
+    duplicate detection (video-quality roadmap Phase 8). Returns None on any failure (corrupt
+    download, zero-duration probe, etc.) — duplicate detection degrades to "treat as unique"
+    rather than blocking material selection over one bad probe."""
+    clip = None
+    try:
+        clip = VideoFileClip(video_path)
+        frame = clip.get_frame(clip.duration / 2)
+        return frame_hash.compute_frame_hash(frame)
+    except Exception as exc:
+        logger.debug(
+            f"failed to compute duplicate-detection hash: {video_path}, error: {exc}"
+        )
+        return None
+    finally:
+        if clip is not None:
+            clip.close()
+
+
 def download_videos(
     task_id: str,
     search_terms: List[str],
@@ -1237,6 +1258,12 @@ def download_videos(
         random.shuffle(valid_video_items)
 
     total_duration = 0.0
+    # Near-duplicate detection (roadmap Phase 8): perceptual hashes of clips already accepted
+    # for THIS video only — a candidate too similar to one already selected gets skipped in
+    # favor of the next candidate, so the same shot (or an obvious repeat) doesn't end up
+    # filling two slots in one render. Not a global dedup — the same clip can still appear
+    # across different videos/tasks.
+    accepted_hashes: list[int] = []
     for item in valid_video_items:
         try:
             source_info = item.source_info if isinstance(item.source_info, dict) else {}
@@ -1248,6 +1275,16 @@ def download_videos(
                 video_url=item.url, save_dir=material_directory
             )
             if saved_video_path:
+                candidate_hash = _compute_video_representative_hash(saved_video_path)
+                if candidate_hash is not None and any(
+                    frame_hash.is_near_duplicate(candidate_hash, accepted)
+                    for accepted in accepted_hashes
+                ):
+                    logger.info(f"skipping near-duplicate candidate: {saved_video_path}")
+                    continue
+                if candidate_hash is not None:
+                    accepted_hashes.append(candidate_hash)
+
                 logger.info(f"video saved: {saved_video_path}")
                 video_paths.append(saved_video_path)
                 try:
