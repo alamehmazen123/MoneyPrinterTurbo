@@ -484,6 +484,11 @@
     "Camera Motion": "Camera Motion",
     "Camera Motion Help": "Adds subtle cinematic movement to clips — a weighted per-clip mix of static, slow zoom, and slow pan, rather than one effect applied to every clip. Turn off for a perfectly static look.",
     "Color Consistency": "Color Consistency",
-    "Color Consistency Help": "Nudges each clip's color toward a shared reference and applies one restrained contrast/saturation grade with subtle grain across the whole video, so clips from different sources read as one camera instead of a visibly mismatched patchwork."
+    "Color Consistency Help": "Nudges each clip's color toward a shared reference and applies one restrained contrast/saturation grade with subtle grain across the whole video, so clips from different sources read as one camera instead of a visibly mismatched patchwork.",
+    "Quality Preset": "Quality Preset",
+    "Quality Preset Help": "Bundles transition length, camera motion, and color grading into one choice. Fast is for quick drafts; Professional trades encode time for the best output quality. Sets sensible defaults for the toggles below — you can still fine-tune any of them afterward.",
+    "Fast": "Fast",
+    "Balanced": "Balanced",
+    "Professional": "Professional"
   }
 }

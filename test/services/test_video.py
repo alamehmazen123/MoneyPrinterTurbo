@@ -790,6 +790,52 @@ class TestVideoService(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertNotIn("-vf", command)
 
+    def test_concat_video_clips_applies_the_requested_quality_preset(self):
+        """video-quality roadmap Phase 6/11: encode speed/quality rides along on this already-
+        re-encoding path as -preset/-crf, defaulting to Balanced when unspecified."""
+
+        def fake_run(command, capture_output, text, check):
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_file = os.path.join(temp_dir, "clip.mp4")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+            Path(clip_file).write_bytes(b"fake")
+
+            with patch.object(vd.subprocess, "run", side_effect=fake_run) as run:
+                vd.concat_video_clips_with_ffmpeg(
+                    clip_files=[clip_file],
+                    output_file=output_file,
+                    threads=1,
+                    output_dir=temp_dir,
+                    quality_preset="Fast",
+                )
+
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("-preset") + 1], "veryfast")
+        self.assertEqual(command[command.index("-crf") + 1], "26")
+
+    def test_concat_video_clips_defaults_to_balanced_quality(self):
+        def fake_run(command, capture_output, text, check):
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_file = os.path.join(temp_dir, "clip.mp4")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+            Path(clip_file).write_bytes(b"fake")
+
+            with patch.object(vd.subprocess, "run", side_effect=fake_run) as run:
+                vd.concat_video_clips_with_ffmpeg(
+                    clip_files=[clip_file],
+                    output_file=output_file,
+                    threads=1,
+                    output_dir=temp_dir,
+                )
+
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("-preset") + 1], "medium")
+        self.assertEqual(command[command.index("-crf") + 1], "23")
+
     def test_xfade_concat_builds_one_input_per_clip_and_maps_the_output_label(self):
         """xfade_concat_video_clips_with_ffmpeg() — video-quality roadmap Phase 1's real
         crossfade concat. Verifies the constructed ffmpeg command shape (one -i per clip, the
@@ -858,6 +904,34 @@ class TestVideoService(unittest.TestCase):
             filter_complex = command[command.index("-filter_complex") + 1]
             self.assertIn(";[vout]eq=contrast=1.08[vout_graded]", filter_complex)
             self.assertEqual(command[command.index("-map") + 1], "[vout_graded]")
+
+    def test_xfade_concat_applies_the_requested_quality_preset(self):
+        """video-quality roadmap Phase 6/11: same -preset/-crf contract as the hard-cut path."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_files = [
+                os.path.join(temp_dir, "clip-1.mp4"),
+                os.path.join(temp_dir, "clip-2.mp4"),
+            ]
+            for clip_file in clip_files:
+                Path(clip_file).write_bytes(b"fake")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+
+            with patch.object(vd.subprocess, "run") as run:
+                run.return_value = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+                vd.xfade_concat_video_clips_with_ffmpeg(
+                    clip_files=clip_files,
+                    clip_durations=[4.0, 6.0],
+                    transition_mode="FadeIn",
+                    transition_duration=0.35,
+                    output_file=output_file,
+                    threads=2,
+                    output_dir=temp_dir,
+                    quality_preset="Professional",
+                )
+
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("-preset") + 1], "slow")
+            self.assertEqual(command[command.index("-crf") + 1], "19")
 
     def test_xfade_concat_falls_back_after_runtime_encoder_failure(self):
         """Same codec-fallback contract as the hard-cut concat path (see
@@ -1807,6 +1881,50 @@ class TestCoverResizeDimensions(unittest.TestCase):
         # already special-cases elsewhere (see TestMaterialResolutionTolerance above) — cover
         # sizing must handle a near-but-not-exact aspect ratio without underfilling either axis.
         self._assert_covers(478, 850, 1080, 1920)
+
+
+class TestPrepareClipForSlotQualityPreset(unittest.TestCase):
+    """_prepare_clip_for_slot()'s quality_preset wiring — video-quality roadmap Phase 6/11.
+    Runs the real subclip/resize/motion/color pipeline against a real generated source clip
+    (matching TestDuckBgmClip/TestApplyAudioMastering's convention), but patches only the final
+    write so this stays a fast, deterministic unit test rather than a real encode."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        ffmpeg = utils.get_ffmpeg_binary()
+        self.src = os.path.join(self.tmp_dir, "src.mp4")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=2", self.src],
+            check=True, capture_output=True,
+        )
+        self.item = vd.SubClippedVideoClip(
+            file_path=self.src, start_time=0, end_time=2,
+            width=320, height=240, source_file_path=self.src,
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_passes_the_requested_quality_preset_encode_args_to_the_writer(self):
+        out = os.path.join(self.tmp_dir, "out.mp4")
+        with patch.object(vd, "_write_videofile_with_codec_fallback") as writer:
+            vd._prepare_clip_for_slot(
+                self.item, 320, 240, 1.0, 5, out,
+                motion_enabled=False, color_grade_enabled=False,
+                quality_preset="Professional",
+            )
+        self.assertEqual(writer.call_args.kwargs["preset"], "slow")
+        self.assertEqual(writer.call_args.kwargs["ffmpeg_params"], ["-crf", "19"])
+
+    def test_defaults_to_balanced_quality_when_unspecified(self):
+        out = os.path.join(self.tmp_dir, "out.mp4")
+        with patch.object(vd, "_write_videofile_with_codec_fallback") as writer:
+            vd._prepare_clip_for_slot(
+                self.item, 320, 240, 1.0, 5, out,
+                motion_enabled=False, color_grade_enabled=False,
+            )
+        self.assertEqual(writer.call_args.kwargs["preset"], "medium")
+        self.assertEqual(writer.call_args.kwargs["ffmpeg_params"], ["-crf", "23"])
 
 
 class TestDuckBgmClip(unittest.TestCase):

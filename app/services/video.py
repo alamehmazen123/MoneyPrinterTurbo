@@ -449,6 +449,7 @@ def concat_video_clips_with_ffmpeg(
     output_dir: str,
     max_duration: float | None = None,
     video_filter: str = "",
+    quality_preset: str = ffmpeg_filters.QUALITY_PRESET_BALANCED,
 ):
     concat_list_file = os.path.join(output_dir, "ffmpeg-concat-list.txt")
     with open(concat_list_file, "w", encoding="utf-8") as fp:
@@ -472,6 +473,9 @@ def concat_video_clips_with_ffmpeg(
             "-pix_fmt",
             "yuv420p",
         ]
+        # Encode speed/quality (roadmap Phase 6/11) — this path already re-encodes (never a
+        # stream copy), so -preset/-crf ride along for free, same as the shared grade below.
+        command.extend(ffmpeg_filters.build_encode_quality_args(quality_preset))
         if video_filter:
             # This path already re-encodes (never a stream copy), so the shared grade (roadmap
             # Phase 4 step 2) is effectively free here — no extra decode/encode pass needed.
@@ -520,6 +524,7 @@ def xfade_concat_video_clips_with_ffmpeg(
     output_dir: str,
     max_duration: float | None = None,
     video_filter: str = "",
+    quality_preset: str = ffmpeg_filters.QUALITY_PRESET_BALANCED,
 ):
     """Joins clip_files with real xfade crossfades instead of the `concat` demuxer's hard cuts
     — video-quality roadmap Phase 1. Every clip already has its final on-screen look
@@ -568,6 +573,9 @@ def xfade_concat_video_clips_with_ffmpeg(
                 str(fps),
             ]
         )
+        # Encode speed/quality (roadmap Phase 6/11) — same -preset/-crf args as the hard-cut
+        # concat path.
+        command.extend(ffmpeg_filters.build_encode_quality_args(quality_preset))
         if max_duration is not None and max_duration > 0:
             command.extend(["-t", f"{max_duration:.3f}"])
         command.append(output_file)
@@ -790,6 +798,7 @@ def _prepare_clip_for_slot(
     cartoon_style: Optional[str] = None,
     motion_enabled: bool = True,
     color_grade_enabled: bool = True,
+    quality_preset: str = ffmpeg_filters.QUALITY_PRESET_BALANCED,
 ) -> Optional["SubClippedVideoClip"]:
     """Renders one subclip into its final on-screen form — subclip, speed, cover-crop resize,
     color normalization, camera motion, cartoon style, max-duration cap — and writes it to
@@ -857,12 +866,15 @@ def _prepare_clip_for_slot(
         if clip.duration > max_clip_duration:
             clip = clip.subclipped(0, max_clip_duration)
 
+        encode_preset, encode_crf = ffmpeg_filters.get_encode_quality_settings(quality_preset)
         _write_videofile_with_codec_fallback(
             clip,
             output_path,
             codec=_get_configured_video_codec(),
             logger=None,
             fps=fps,
+            preset=encode_preset,
+            ffmpeg_params=["-crf", encode_crf],
         )
 
         # Store clip duration before closing
@@ -917,6 +929,7 @@ def combine_videos(
     transition_duration: float = 0.35,
     motion_enabled: bool = True,
     color_grade_enabled: bool = True,
+    quality_preset: str = ffmpeg_filters.QUALITY_PRESET_BALANCED,
 ) -> Tuple[str, List[dict]]:
     audio_clip = AudioFileClip(audio_file)
     try:
@@ -936,6 +949,7 @@ def combine_videos(
     # 兼容 API 直接调用时未传转场模式的情况，避免后续访问 .value 时崩溃。
     transition_value = getattr(video_transition_mode, "value", video_transition_mode)
     cartoon_style_value = getattr(video_cartoon_style, "value", video_cartoon_style)
+    quality_preset_value = getattr(quality_preset, "value", quality_preset)
     normalized_clip_speed = utils.normalize_clip_speed(clip_speed)
     if normalized_clip_speed != 1.0:
         # 只记录一次最终生效值，既方便定位 API 越界参数被归一化的问题，
@@ -1024,6 +1038,7 @@ def combine_videos(
             cartoon_style=cartoon_style_value,
             motion_enabled=motion_enabled,
             color_grade_enabled=color_grade_enabled,
+            quality_preset=quality_preset_value,
         )
         if prepared is None:
             continue
@@ -1089,6 +1104,7 @@ def combine_videos(
             output_dir=output_dir,
             max_duration=audio_duration,
             video_filter=shared_grade_filter,
+            quality_preset=quality_preset_value,
         )
     else:
         logger.info(
@@ -1105,6 +1121,7 @@ def combine_videos(
             output_dir=output_dir,
             max_duration=audio_duration,
             video_filter=shared_grade_filter,
+            quality_preset=quality_preset_value,
         )
 
     # Per-clip metadata for project.json — id/timeline position assigned here (not earlier),
@@ -1183,6 +1200,9 @@ def recombine_clips(
         if getattr(params, "video_color_grade_enabled", True)
         else ""
     )
+    quality_preset_value = getattr(
+        params.video_quality_preset, "value", params.video_quality_preset
+    )
     if transition_value in (None, VideoTransitionMode.none.value) or len(clip_file_paths) < 2:
         concat_video_clips_with_ffmpeg(
             clip_files=clip_file_paths,
@@ -1190,6 +1210,7 @@ def recombine_clips(
             threads=threads,
             output_dir=exports_dir,
             video_filter=shared_grade_filter,
+            quality_preset=quality_preset_value,
         )
     else:
         clip_durations = []
@@ -1206,6 +1227,7 @@ def recombine_clips(
             threads=threads,
             output_dir=exports_dir,
             video_filter=shared_grade_filter,
+            quality_preset=quality_preset_value,
         )
 
     export_path = os.path.join(exports_dir, f"final_v{export_version}.mp4")
@@ -1856,6 +1878,12 @@ def generate_video(
         # 显式沿用输入音频的采样率；如果取不到，再回退 MoviePy 默认的 44100Hz。
         # 这样可以减少不同环境，尤其 Docker 中再次重采样带来的音质波动。
         output_audio_fps = int(getattr(audio_clip, "fps", 0) or 44100)
+        quality_preset_value = getattr(
+            params.video_quality_preset, "value", params.video_quality_preset
+        )
+        encode_preset, encode_crf = ffmpeg_filters.get_encode_quality_settings(
+            quality_preset_value
+        )
         _write_videofile_with_codec_fallback(
             final_video_clip,
             output_file=output_file,
@@ -1867,6 +1895,8 @@ def generate_video(
             threads=params.n_threads or 2,
             logger=None,
             fps=fps,
+            preset=encode_preset,
+            ffmpeg_params=["-crf", encode_crf],
         )
         # Phase 5 mastering: normalize final loudness to a consistent target and add a
         # safety limiter, regardless of whether BGM mixing ran — narration-only renders

@@ -42,6 +42,7 @@ from app.models.schema import (
     VideoCartoonStyle,
     VideoConcatMode,
     VideoParams,
+    VideoQualityPreset,
     VideoTransitionMode,
 )
 from app.services import bgm as bgm_service
@@ -2263,6 +2264,47 @@ def stable_selectbox(label, options, default_value, key, format_func=None, **kwa
     )
 
 
+# Video-quality roadmap Phase 6/11: what each preset seeds transition_duration/motion/
+# color-grade to. Encode speed/quality (-preset/-crf) has no separate WebUI control at all —
+# it's driven directly by VideoParams.video_quality_preset in video.py, not seeded here.
+_QUALITY_PRESET_DEFAULTS = {
+    VideoQualityPreset.fast.value: {
+        "transition_duration": 0.15,
+        "video_motion_enabled": False,
+        "video_color_grade_enabled": False,
+    },
+    VideoQualityPreset.balanced.value: {
+        "transition_duration": 0.35,
+        "video_motion_enabled": True,
+        "video_color_grade_enabled": True,
+    },
+    VideoQualityPreset.professional.value: {
+        "transition_duration": 0.5,
+        "video_motion_enabled": True,
+        "video_color_grade_enabled": True,
+    },
+}
+
+
+def apply_quality_preset():
+    """按 Fast/Balanced/Professional 预设，一次性把转场时长、镜头运动、颜色一致性三个
+    独立开关的 session_state 值设为该预设的默认值。这些开关之后仍会照常渲染，用户可以
+    在预设的基础上继续单独调整——预设只提供起点，不会锁定这些开关（对齐
+    sync_script_order_concat_mode 已经用过的"提前写 session_state，靠 rerun 生效"写法）。"""
+    selected_key = localized_widget_key("video_quality_preset_select")
+    selected_preset = st.session_state.get(selected_key, VideoQualityPreset.balanced.value)
+    defaults = _QUALITY_PRESET_DEFAULTS.get(
+        selected_preset, _QUALITY_PRESET_DEFAULTS[VideoQualityPreset.balanced.value]
+    )
+    st.session_state[localized_widget_key("transition_duration_slider")] = defaults[
+        "transition_duration"
+    ]
+    st.session_state["video_motion_enabled_checkbox"] = defaults["video_motion_enabled"]
+    st.session_state["video_color_grade_enabled_checkbox"] = defaults[
+        "video_color_grade_enabled"
+    ]
+
+
 def sync_script_order_concat_mode():
     """在文案顺序匹配开启时固定使用顺序拼接，并在关闭后恢复原选择。"""
     widget_key = localized_widget_key("video_concat_mode_select")
@@ -4209,6 +4251,35 @@ def _render_video_settings(panel, params):
                 _set_runtime_config(
                     "ui", "video_concat_mode", params.video_concat_mode.value
                 )
+
+            # 质量预设（视频质量路线图 Phase 6/11）：一次性把转场时长、镜头运动、颜色
+            # 一致性三个独立开关设为该预设的默认值；用户之后仍可在下方单独调整每一项，
+            # 预设只提供起点，不会锁定这些开关。编码速度/质量（-preset/-crf）没有单独
+            # 的可调控件，完全由这里的选择直接决定。
+            quality_presets = [
+                (tr("Fast"), VideoQualityPreset.fast.value),
+                (tr("Balanced"), VideoQualityPreset.balanced.value),
+                (tr("Professional"), VideoQualityPreset.professional.value),
+            ]
+            selected_quality_preset = stable_selectbox(
+                tr("Quality Preset"),
+                options=[value for _, value in quality_presets],
+                default_value=_saved_ui_choice(
+                    "video_quality_preset",
+                    [value for _, value in quality_presets],
+                    VideoQualityPreset.balanced.value,
+                ),
+                key="video_quality_preset_select",
+                format_func=lambda value: dict(
+                    (v, label) for label, v in quality_presets
+                )[value],
+                on_change=apply_quality_preset,
+                help=tr("Quality Preset Help"),
+            )
+            params.video_quality_preset = VideoQualityPreset(selected_quality_preset)
+            _set_runtime_config(
+                "ui", "video_quality_preset", params.video_quality_preset.value
+            )
 
             # 视频转场模式
             video_transition_modes = [

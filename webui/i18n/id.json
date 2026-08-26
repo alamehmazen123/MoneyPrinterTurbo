@@ -419,6 +419,11 @@
     "Camera Motion": "Gerakan Kamera",
     "Camera Motion Help": "Menambahkan gerakan sinematik halus ke klip — campuran berbobot per klip antara statis, zoom lambat, dan pan lambat, alih-alih satu efek yang diterapkan ke semua klip. Nonaktifkan untuk tampilan yang benar-benar statis.",
     "Color Consistency": "Konsistensi Warna",
-    "Color Consistency Help": "Menyesuaikan warna tiap klip secara halus ke referensi bersama dan menerapkan grading kontras/saturasi yang terkendali dengan grain halus di seluruh video, sehingga klip dari sumber berbeda terlihat seperti dari satu kamera, bukan tambalan yang jelas berbeda."
+    "Color Consistency Help": "Menyesuaikan warna tiap klip secara halus ke referensi bersama dan menerapkan grading kontras/saturasi yang terkendali dengan grain halus di seluruh video, sehingga klip dari sumber berbeda terlihat seperti dari satu kamera, bukan tambalan yang jelas berbeda.",
+    "Quality Preset": "Preset Kualitas",
+    "Quality Preset Help": "Menggabungkan durasi transisi, gerakan kamera, dan grading warna menjadi satu pilihan. Fast untuk draf cepat; Professional menukar waktu encode dengan kualitas output terbaik. Mengatur nilai default yang wajar untuk sakelar di bawah — Anda tetap bisa menyesuaikan masing-masing setelahnya.",
+    "Fast": "Cepat",
+    "Balanced": "Seimbang",
+    "Professional": "Profesional"
   }
 }

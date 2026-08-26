@@ -169,6 +169,40 @@ class TestBuildSharedGradeFilter(unittest.TestCase):
         self.assertNotIn("noise=", without_grain)
 
 
+class TestQualityPresetEncodeSettings(unittest.TestCase):
+    def test_fast_is_faster_preset_and_higher_crf_than_balanced(self):
+        fast_preset, fast_crf = ff.get_encode_quality_settings(ff.QUALITY_PRESET_FAST)
+        balanced_preset, balanced_crf = ff.get_encode_quality_settings(
+            ff.QUALITY_PRESET_BALANCED
+        )
+        self.assertEqual(fast_preset, "veryfast")
+        self.assertEqual(balanced_preset, "medium")
+        # Higher CRF = lower quality/smaller file = faster encode intent for Fast.
+        self.assertGreater(int(fast_crf), int(balanced_crf))
+
+    def test_professional_is_slower_preset_and_lower_crf_than_balanced(self):
+        professional_preset, professional_crf = ff.get_encode_quality_settings(
+            ff.QUALITY_PRESET_PROFESSIONAL
+        )
+        _balanced_preset, balanced_crf = ff.get_encode_quality_settings(
+            ff.QUALITY_PRESET_BALANCED
+        )
+        self.assertEqual(professional_preset, "slow")
+        self.assertLess(int(professional_crf), int(balanced_crf))
+
+    def test_unrecognized_preset_falls_back_to_balanced(self):
+        settings = ff.get_encode_quality_settings("not-a-real-preset")
+        self.assertEqual(settings, ff.get_encode_quality_settings(ff.QUALITY_PRESET_BALANCED))
+
+    def test_none_preset_falls_back_to_balanced(self):
+        settings = ff.get_encode_quality_settings(None)
+        self.assertEqual(settings, ff.get_encode_quality_settings(ff.QUALITY_PRESET_BALANCED))
+
+    def test_build_encode_quality_args_shape(self):
+        args = ff.build_encode_quality_args(ff.QUALITY_PRESET_FAST)
+        self.assertEqual(args, ["-preset", "veryfast", "-crf", "26"])
+
+
 class TestLoudnormMeasurement(unittest.TestCase):
     _REAL_FFMPEG_STDERR = """
 frame=  132 fps=0.0 q=-0.0 size=N/A time=00:00:03.00 bitrate=N/A speed=43.4x

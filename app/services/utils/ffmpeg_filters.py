@@ -221,6 +221,47 @@ def build_shared_grade_filter(add_grain: bool = True) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Phase 6/11: quality presets — bundles encode speed/quality (x264-style -preset/-crf) into
+# three named presets rather than exposing a raw CRF number. Fast/Balanced/Professional also
+# seed transition_duration/motion/color-grade WebUI defaults (see webui/Main.py), but those stay
+# independently overridable VideoParams fields; encode quality has no other control surface, so
+# it's driven directly by VideoParams.video_quality_preset at every encode call site.
+# ---------------------------------------------------------------------------
+
+QUALITY_PRESET_FAST = "Fast"
+QUALITY_PRESET_BALANCED = "Balanced"
+QUALITY_PRESET_PROFESSIONAL = "Professional"
+
+# x264/x265 preset names trade encode time for compression efficiency at a given CRF; CRF trades
+# file size for perceptual quality (lower = better, roughly +/-3 doubles/halves encode time).
+# "medium"/23 matches libx264's own upstream defaults — Balanced is a no-op vs. today's
+# pre-Phase-6 behavior, only Fast/Professional actually change anything.
+_ENCODE_QUALITY_SETTINGS = {
+    QUALITY_PRESET_FAST: {"preset": "veryfast", "crf": "26"},
+    QUALITY_PRESET_BALANCED: {"preset": "medium", "crf": "23"},
+    QUALITY_PRESET_PROFESSIONAL: {"preset": "slow", "crf": "19"},
+}
+
+
+def get_encode_quality_settings(quality_preset: str) -> Tuple[str, str]:
+    """Returns (x264-style preset, crf) for quality_preset, falling back to Balanced's settings
+    for an unrecognized value (e.g. None from an older saved VideoParams)."""
+    settings = _ENCODE_QUALITY_SETTINGS.get(
+        quality_preset, _ENCODE_QUALITY_SETTINGS[QUALITY_PRESET_BALANCED]
+    )
+    return settings["preset"], settings["crf"]
+
+
+def build_encode_quality_args(quality_preset: str) -> List[str]:
+    """-preset/-crf ffmpeg args for a raw subprocess ffmpeg command (video.py's concat
+    functions). MoviePy's own write_videofile call sites use get_encode_quality_settings
+    directly instead, since MoviePy already has its own preset= kwarg plus ffmpeg_params for
+    anything else — see _write_videofile_with_codec_fallback's call sites."""
+    preset, crf = get_encode_quality_settings(quality_preset)
+    return ["-preset", preset, "-crf", crf]
+
+
+# ---------------------------------------------------------------------------
 # Phase 5: audio mastering — loudness normalization, limiter, BGM ducking
 # ---------------------------------------------------------------------------
 

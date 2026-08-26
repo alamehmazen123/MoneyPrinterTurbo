@@ -40,6 +40,17 @@ class VideoCartoonStyle(str, Enum):
     watercolor = "Watercolor"
 
 
+class VideoQualityPreset(str, Enum):
+    """Video-quality roadmap Phase 6/11: bundles encode speed/quality (x264-style -preset/-crf,
+    see ffmpeg_filters.get_encode_quality_settings) into three named presets instead of exposing
+    a raw CRF number. Fast is for quick drafts on a CPU-only machine; Professional trades encode
+    time for the best output quality."""
+
+    fast = "Fast"
+    balanced = "Balanced"
+    professional = "Professional"
+
+
 class VideoAspect(str, Enum):
     landscape = "16:9"
     portrait = "9:16"
@@ -108,6 +119,10 @@ class VideoParams(BaseModel):
     # saturation/grain grade applied across the whole assembled video — see
     # video_effects.normalize_clip_color and ffmpeg_filters.build_shared_grade_filter.
     video_color_grade_enabled: bool = True
+    # Encode speed/quality (video-quality roadmap Phase 6/11) — the one Release 1/2 knob with no
+    # other control surface, so it's driven directly by this field rather than only seeding a
+    # WebUI default like transition_duration/video_motion_enabled/video_color_grade_enabled do.
+    video_quality_preset: Optional[VideoQualityPreset] = VideoQualityPreset.balanced.value
     video_cartoon_style: Optional[VideoCartoonStyle] = None
     video_clip_duration: int = Field(default=5, ge=1)
     video_clip_speed: Optional[float] = 1.0

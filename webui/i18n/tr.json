@@ -419,6 +419,11 @@
     "Camera Motion": "Kamera Hareketi",
     "Camera Motion Help": "Kliplere ince bir sinematik hareket ekler — tüm kliplere aynı efekti uygulamak yerine, klip başına ağırlıklı bir durağan/yavaş yakınlaştırma/yavaş kaydırma karışımı. Tamamen durağan bir görünüm için kapatın.",
     "Color Consistency": "Renk Tutarlılığı",
-    "Color Consistency Help": "Her klibin rengini ortak bir referansa doğru hafifçe kaydırır ve tüm video boyunca ince bir tane efektiyle ölçülü bir kontrast/doygunluk düzenlemesi uygular; böylece farklı kaynaklardan gelen klipler belirgin bir uyumsuzluk yerine tek bir kamerayla çekilmiş gibi görünür."
+    "Color Consistency Help": "Her klibin rengini ortak bir referansa doğru hafifçe kaydırır ve tüm video boyunca ince bir tane efektiyle ölçülü bir kontrast/doygunluk düzenlemesi uygular; böylece farklı kaynaklardan gelen klipler belirgin bir uyumsuzluk yerine tek bir kamerayla çekilmiş gibi görünür.",
+    "Quality Preset": "Kalite Ön Ayarı",
+    "Quality Preset Help": "Geçiş süresini, kamera hareketini ve renk düzenlemesini tek bir seçimde birleştirir. Fast hızlı taslaklar içindir; Professional en iyi çıktı kalitesi için kodlama süresinden ödün verir. Aşağıdaki anahtarlar için makul varsayılanlar belirler — yine de her birini sonradan ayrı ayrı ince ayarlayabilirsiniz.",
+    "Fast": "Hızlı",
+    "Balanced": "Dengeli",
+    "Professional": "Profesyonel"
   }
 }

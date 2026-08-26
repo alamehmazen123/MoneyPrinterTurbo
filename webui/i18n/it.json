@@ -419,6 +419,11 @@
     "Camera Motion": "Movimento della telecamera",
     "Camera Motion Help": "Aggiunge un sottile movimento cinematografico alle clip: un mix ponderato per clip tra statico, zoom lento e panoramica lenta, invece di un unico effetto applicato a tutte le clip. Disattiva per un'immagine completamente statica.",
     "Color Consistency": "Coerenza cromatica",
-    "Color Consistency Help": "Avvicina delicatamente il colore di ogni clip a un riferimento comune e applica una gradazione di contrasto/saturazione contenuta con una grana sottile su tutto il video, così le clip da fonti diverse sembrano riprese con la stessa fotocamera invece di un accostamento visibilmente disomogeneo."
+    "Color Consistency Help": "Avvicina delicatamente il colore di ogni clip a un riferimento comune e applica una gradazione di contrasto/saturazione contenuta con una grana sottile su tutto il video, così le clip da fonti diverse sembrano riprese con la stessa fotocamera invece di un accostamento visibilmente disomogeneo.",
+    "Quality Preset": "Preset di qualità",
+    "Quality Preset Help": "Raggruppa durata della transizione, movimento della telecamera e gradazione colore in un'unica scelta. Fast è per bozze rapide; Professional scambia tempo di codifica con la migliore qualità in uscita. Imposta valori predefiniti sensati per gli interruttori sottostanti — puoi comunque regolarli singolarmente in seguito.",
+    "Fast": "Veloce",
+    "Balanced": "Bilanciato",
+    "Professional": "Professionale"
   }
 }
