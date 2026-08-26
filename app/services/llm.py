@@ -864,6 +864,179 @@ def generate_project_dna(
 
 
 # =============================================================================
+# Structured shot plan (video-quality roadmap Release 4, Phase 14) — breaks the already-written
+# script into scenes, each with its own search terms/emotion/visual description/transition hint,
+# replacing the flat generate_terms() list for videos that opt in. transition_hint folds in the
+# roadmap's original separate "semantic transition selection" idea for free, since the model is
+# already producing structured per-segment output here.
+# =============================================================================
+
+SHOT_PLAN_TRANSITION_HINTS = ("cut", "dissolve", "energetic-cut", "slow-fade")
+_MAX_SHOT_PLAN_SEARCH_TERMS_PER_SCENE = 3
+_MAX_SHOT_PLAN_EMOTION_LENGTH = 100
+_MAX_SHOT_PLAN_VISUAL_DESCRIPTION_LENGTH = 500
+
+
+def build_shot_plan_prompt(
+    video_subject: str,
+    video_script: str,
+    project_dna: dict | None = None,
+    target_seconds: int | None = None,
+) -> str:
+    dna_block = ""
+    if project_dna:
+        dna_lines = "\n".join(
+            f"- {field.replace('_', ' ')}: {value}"
+            for field, value in project_dna.items()
+            if isinstance(value, str) and value.strip()
+        )
+        if dna_lines:
+            dna_block = f"\n## Project DNA (creative brief)\n{dna_lines}\n"
+
+    duration_line = ""
+    if target_seconds:
+        duration_line = (
+            f"\n6. The full video is approximately {target_seconds} seconds long — scene "
+            "start/end times should add up to roughly that, not run far longer or shorter."
+        )
+
+    prompt = f"""
+# Role: Video Shot Planner
+
+## Goal
+Break the video script below into a sequence of visual scenes ("shots"), each with the emotion
+it should convey, a concrete visual description a camera could actually film, 1-3 stock-footage
+search terms, and a transition hint for cutting into the next scene.
+
+## Constraints
+1. Respond ONLY with a single valid minified JSON array. No markdown, no code fences, no commentary.
+2. Each element is an object with exactly these keys: "id" (integer, starting at 1), "start" (number, seconds), "end" (number, seconds), "emotion" (short phrase), "visual_description" (a concrete, filmable visual — not the narration text itself), "search_terms" (array of 1-3 short English stock-footage search phrases), "transition_hint" (one of: "cut", "dissolve", "energetic-cut", "slow-fade" — describing the cut INTO this scene from the previous one; the first scene's hint is ignored).
+3. Scenes must be in chronological order and contiguous: each scene's "start" equals the previous scene's "end", beginning at 0.
+4. "search_terms" must always be in English, even if the script itself is in another language.
+5. Never invent statistics, medical claims, or specific real institutions/people not already present in the script.{duration_line}
+{dna_block}
+## Output Example
+[{{"id":1,"start":0,"end":4,"emotion":"concern","visual_description":"a mother looking worriedly at food in her refrigerator","search_terms":["worried mother kitchen","fridge food"],"transition_hint":"cut"}}]
+
+## Context
+### Video Subject
+{video_subject}
+
+### Video Script
+{video_script}
+""".strip()
+    return prompt
+
+
+def _parse_shot_plan(response: str) -> list[dict]:
+    data = None
+    try:
+        data = json.loads(_strip_code_fence(response))
+    except Exception:
+        match = re.search(r"\[.*\]", response or "", re.DOTALL)
+        if match:
+            data = json.loads(match.group())
+
+    if not isinstance(data, list) or not data:
+        raise ValueError("shot plan response is not a non-empty JSON array")
+
+    scenes = []
+    for index, raw_scene in enumerate(data):
+        if not isinstance(raw_scene, dict):
+            continue
+        try:
+            scene_id = int(raw_scene.get("id", index + 1))
+            start = float(raw_scene.get("start", 0))
+            end = float(raw_scene.get("end", start))
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+
+        raw_terms = raw_scene.get("search_terms")
+        search_terms = (
+            [str(term).strip() for term in raw_terms if str(term).strip()]
+            if isinstance(raw_terms, list)
+            else []
+        )[:_MAX_SHOT_PLAN_SEARCH_TERMS_PER_SCENE]
+        if not search_terms:
+            # A scene with nothing to search for can't contribute footage — drop it rather
+            # than let it silently become a gap in the timeline downstream.
+            continue
+
+        transition_hint = str(raw_scene.get("transition_hint", "")).strip().lower()
+        if transition_hint not in SHOT_PLAN_TRANSITION_HINTS:
+            transition_hint = ""
+
+        scenes.append(
+            {
+                "id": scene_id,
+                "start": start,
+                "end": end,
+                "emotion": str(raw_scene.get("emotion", "")).strip()[
+                    :_MAX_SHOT_PLAN_EMOTION_LENGTH
+                ],
+                "visual_description": str(
+                    raw_scene.get("visual_description", "")
+                ).strip()[:_MAX_SHOT_PLAN_VISUAL_DESCRIPTION_LENGTH],
+                "search_terms": search_terms,
+                "transition_hint": transition_hint,
+            }
+        )
+
+    if not scenes:
+        raise ValueError("shot plan response had no usable scenes")
+    return scenes
+
+
+def generate_shot_plan(
+    video_subject: str,
+    video_script: str,
+    project_dna: dict | None = None,
+    target_seconds: int | None = None,
+    app_config=None,
+) -> list[dict]:
+    """
+    Scene-by-scene shot plan generated from the already-written script (video-quality roadmap
+    Phase 14). Returns [] on any failure — callers MUST fall back to the existing
+    generate_terms() flow when this is empty, exactly the same graceful-degradation posture as
+    every other LLM helper in this module (a missing or malformed shot plan never blocks video
+    generation, it just means material selection falls back to flat keyword search).
+    """
+    video_subject = (video_subject or "").strip()
+    video_script = (video_script or "").strip()
+    prompt = build_shot_plan_prompt(
+        video_subject=video_subject,
+        video_script=video_script,
+        project_dna=project_dna,
+        target_seconds=target_seconds,
+    )
+    logger.info(f"generating shot plan: subject={video_subject}")
+
+    response = ""
+    for i in range(_max_retries):
+        try:
+            if app_config is None:
+                response = _generate_response(prompt)
+            else:
+                response = _generate_response(prompt, app_config=app_config)
+            if isinstance(response, str) and response.startswith("Error: "):
+                logger.error(f"failed to generate shot plan: {response}")
+                break
+            scenes = _parse_shot_plan(response)
+            logger.success(f"completed: \n{scenes}")
+            return scenes
+        except Exception as e:
+            logger.warning(f"failed to parse shot plan: {str(e)}")
+
+        if i < _max_retries - 1:
+            logger.warning(f"failed to generate shot plan, trying again... {i + 1}")
+
+    logger.warning("falling back to no shot plan")
+    return []
+
+
+# =============================================================================
 # Post-generation Edit — free-text request interpretation (plan Part 2§E)
 #
 # interpret_edit_request() turns one free-text "what do you want to fix" prompt into a list of

@@ -1940,6 +1940,17 @@ def _render_edit_clip_picker_section(task_id, clips):
                 f"{clip.get('timeline_start', 0):.1f}s - {clip.get('timeline_end', 0):.1f}s"
             )
             st.write(clip.get("search_term") or tr("Unknown Search Term"))
+            # Shot-plan provenance (video-quality roadmap Release 4, Phase 14) — only present
+            # when this clip was picked via AI Shot Planning; silently absent otherwise.
+            shot_plan_details = " · ".join(
+                detail
+                for detail in (clip.get("emotion"), clip.get("visual_description"))
+                if detail
+            )
+            if shot_plan_details:
+                st.caption(shot_plan_details)
+            if clip.get("transition_hint"):
+                st.caption(f"{tr('Transition')}: {clip['transition_hint']}")
         with cols[2]:
             new_term = st.text_input(
                 tr("New Search Term"),
@@ -4332,6 +4343,21 @@ def _render_video_settings(panel, params):
                 _set_runtime_config(
                     "ui", "video_concat_mode", params.video_concat_mode.value
                 )
+
+            # AI 分镜规划（视频质量路线图 Release 4，Phase 14）：可选，默认关闭。开启后
+            # 用逐场景的结构化拍摄计划（情绪/画面描述/搜索词/转场提示）替代单一的扁平
+            # 关键词列表，让素材下载按场景而非全局关键词轮询，失败时自动退回现有的
+            # generate_terms() 流程，不会阻塞任务。
+            st.session_state.setdefault(
+                "use_shot_plan_checkbox",
+                _saved_ui_bool("use_shot_plan", False),
+            )
+            params.use_shot_plan = st.checkbox(
+                tr("Use AI Shot Planning (Beta)"),
+                help=tr("Use AI Shot Planning Help"),
+                key="use_shot_plan_checkbox",
+            )
+            _set_runtime_config("ui", "use_shot_plan", params.use_shot_plan)
 
             # 质量预设（视频质量路线图 Phase 6/11）：一次性把转场时长、镜头运动、颜色
             # 一致性三个独立开关设为该预设的默认值；用户之后仍可在下方单独调整每一项，

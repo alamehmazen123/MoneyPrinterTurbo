@@ -1667,6 +1667,155 @@ class TestProjectDna(unittest.TestCase):
         self.assertEqual(generate_response.call_args.kwargs.get("app_config"), snapshot)
 
 
+class TestShotPlan(unittest.TestCase):
+    """generate_shot_plan() — video-quality roadmap Phase 14's scene-by-scene shot plan."""
+
+    def test_build_prompt_includes_script_and_target_length(self):
+        prompt = llm.build_shot_plan_prompt(
+            video_subject="food safety",
+            video_script="Small mistakes can put your family at risk.",
+            target_seconds=30,
+        )
+        self.assertIn("food safety", prompt)
+        self.assertIn("Small mistakes can put your family at risk.", prompt)
+        self.assertIn("approximately 30 seconds", prompt)
+        self.assertIn('"transition_hint"', prompt)
+
+    def test_build_prompt_includes_project_dna_when_given(self):
+        prompt = llm.build_shot_plan_prompt(
+            video_subject="food safety",
+            video_script="script text",
+            project_dna={"genre": "medical awareness"},
+        )
+        self.assertIn("Project DNA", prompt)
+        self.assertIn("- genre: medical awareness", prompt)
+
+    def test_build_prompt_omits_target_length_when_not_set(self):
+        prompt = llm.build_shot_plan_prompt(
+            video_subject="coffee", video_script="script text"
+        )
+        self.assertNotIn("approximately", prompt)
+
+    def test_parse_shot_plan_recovers_embedded_json(self):
+        raw = (
+            'Sure, here you go: [{"id":1,"start":0,"end":4,"emotion":"concern",'
+            '"visual_description":"worried mother in kitchen",'
+            '"search_terms":["worried mother kitchen"],"transition_hint":"cut"}] thanks'
+        )
+        scenes = llm._parse_shot_plan(raw)
+        self.assertEqual(len(scenes), 1)
+        self.assertEqual(scenes[0]["emotion"], "concern")
+        self.assertEqual(scenes[0]["transition_hint"], "cut")
+
+    def test_parse_shot_plan_drops_scenes_with_no_search_terms(self):
+        raw = json.dumps(
+            [
+                {"id": 1, "start": 0, "end": 4, "search_terms": []},
+                {"id": 2, "start": 4, "end": 8, "search_terms": ["valid term"]},
+            ]
+        )
+        scenes = llm._parse_shot_plan(raw)
+        self.assertEqual(len(scenes), 1)
+        self.assertEqual(scenes[0]["id"], 2)
+
+    def test_parse_shot_plan_drops_scenes_with_non_positive_duration(self):
+        raw = json.dumps(
+            [
+                {"id": 1, "start": 4, "end": 4, "search_terms": ["a"]},
+                {"id": 2, "start": 8, "end": 4, "search_terms": ["b"]},
+                {"id": 3, "start": 0, "end": 4, "search_terms": ["c"]},
+            ]
+        )
+        scenes = llm._parse_shot_plan(raw)
+        self.assertEqual(len(scenes), 1)
+        self.assertEqual(scenes[0]["id"], 3)
+
+    def test_parse_shot_plan_normalizes_unknown_transition_hint_to_empty(self):
+        raw = json.dumps(
+            [{"id": 1, "start": 0, "end": 4, "search_terms": ["a"], "transition_hint": "wipe"}]
+        )
+        scenes = llm._parse_shot_plan(raw)
+        self.assertEqual(scenes[0]["transition_hint"], "")
+
+    def test_parse_shot_plan_caps_search_terms_at_three(self):
+        raw = json.dumps(
+            [{"id": 1, "start": 0, "end": 4, "search_terms": ["a", "b", "c", "d", "e"]}]
+        )
+        scenes = llm._parse_shot_plan(raw)
+        self.assertEqual(len(scenes[0]["search_terms"]), 3)
+
+    def test_parse_shot_plan_rejects_non_array_response(self):
+        with self.assertRaises(ValueError):
+            llm._parse_shot_plan('{"not": "an array"}')
+
+    def test_parse_shot_plan_rejects_empty_array(self):
+        with self.assertRaises(ValueError):
+            llm._parse_shot_plan("[]")
+
+    def test_parse_shot_plan_rejects_array_with_no_usable_scenes(self):
+        with self.assertRaises(ValueError):
+            llm._parse_shot_plan(json.dumps([{"id": 1, "start": 0, "end": 4}]))
+
+    def test_generate_shot_plan_uses_llm_response(self):
+        payload = json.dumps(
+            [
+                {
+                    "id": 1,
+                    "start": 0,
+                    "end": 4,
+                    "emotion": "concern",
+                    "visual_description": "worried mother in kitchen",
+                    "search_terms": ["worried mother kitchen"],
+                    "transition_hint": "cut",
+                },
+                {
+                    "id": 2,
+                    "start": 4,
+                    "end": 10,
+                    "emotion": "trust",
+                    "visual_description": "doctor explaining prevention",
+                    "search_terms": ["doctor explaining", "hospital consultation"],
+                    "transition_hint": "dissolve",
+                },
+            ]
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            scenes = llm.generate_shot_plan(
+                video_subject="food safety", video_script="script text"
+            )
+
+        self.assertEqual(len(scenes), 2)
+        self.assertEqual(scenes[1]["search_terms"], ["doctor explaining", "hospital consultation"])
+
+    def test_generate_shot_plan_returns_empty_list_on_provider_error(self):
+        with patch.object(
+            llm, "_generate_response", return_value="Error: api_key is not set"
+        ):
+            scenes = llm.generate_shot_plan(video_subject="coffee", video_script="x")
+
+        self.assertEqual(scenes, [])
+
+    def test_generate_shot_plan_returns_empty_list_on_malformed_response(self):
+        with patch.object(llm, "_generate_response", return_value="not json"):
+            scenes = llm.generate_shot_plan(video_subject="coffee", video_script="x")
+
+        self.assertEqual(scenes, [])
+
+    def test_generate_shot_plan_forwards_app_config_snapshot(self):
+        payload = json.dumps(
+            [{"id": 1, "start": 0, "end": 4, "search_terms": ["a"]}]
+        )
+        snapshot = {"llm_provider": "deepseek"}
+        with patch.object(
+            llm, "_generate_response", return_value=payload
+        ) as generate_response:
+            llm.generate_shot_plan(
+                video_subject="coffee", video_script="x", app_config=snapshot
+            )
+
+        self.assertEqual(generate_response.call_args.kwargs.get("app_config"), snapshot)
+
+
 class TestSocialMetadata(unittest.TestCase):
     """通用短视频发布文案元数据生成。"""
 

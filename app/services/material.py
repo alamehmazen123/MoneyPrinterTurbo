@@ -94,6 +94,14 @@ def _material_source_record(item: MaterialInfo, local_path: str) -> dict[str, An
     if source_page:
         record["source_page"] = source_page
 
+    # Shot-plan scene metadata (roadmap Phase 14) — set on source_info by
+    # _download_videos_by_shot_plan alongside search_term, same as every other provider already
+    # does. Absent for every other selection path, so this is purely additive.
+    for scene_field in ("emotion", "visual_description", "transition_hint"):
+        value = source.get(scene_field)
+        if isinstance(value, str) and value.strip():
+            record[scene_field] = value.strip()
+
     creator = _creator_info(source.get("creator"))
     if creator:
         record["creator"] = creator
@@ -1206,6 +1214,7 @@ def download_videos(
     max_clip_duration: int = 5,
     match_script_order: bool = False,
     quality_stats: dict | None = None,
+    shot_plan: list[dict] | None = None,
 ) -> List[str]:
     # 节流触发的自动清理：storage/cache_videos/ 之前只能靠 WebUI 的手动清理按钮
     # 回收空间，长期无人干预运行会无限增长。这里只清理 30 天以上的旧文件，且
@@ -1251,6 +1260,20 @@ def download_videos(
         return _download_videos_wavespeed_on_demand(
             task_id=task_id,
             search_terms=search_terms,
+            video_aspect=video_aspect,
+            audio_duration=audio_duration,
+            max_clip_duration=max_clip_duration,
+            material_directory=material_directory,
+        )
+
+    if shot_plan:
+        # Structured shot plan (roadmap Phase 14) is a strictly richer version of "respect
+        # narrative order" than match_script_order — takes precedence when both are set, same
+        # as it replaces generate_terms()'s flat list upstream in task.py.
+        return _download_videos_by_shot_plan(
+            task_id=task_id,
+            shot_plan=shot_plan,
+            search_videos=search_videos,
             video_aspect=video_aspect,
             audio_duration=audio_duration,
             max_clip_duration=max_clip_duration,
@@ -1720,6 +1743,136 @@ def _download_videos_by_script_order(
         candidate_index += 1
 
     logger.success(f"downloaded {len(video_paths)} ordered videos")
+    _persist_material_sources(task_id, material_sources)
+    return video_paths
+
+
+def _download_videos_by_shot_plan(
+    task_id: str,
+    shot_plan: List[dict],
+    search_videos,
+    video_aspect: VideoAspect,
+    audio_duration: float,
+    max_clip_duration: int,
+    material_directory: str,
+) -> List[str]:
+    """
+    Downloads material following a scene-by-scene shot plan (video-quality roadmap Phase 14)
+    instead of a flat search-term list. Each scene's own search_terms (tried in order until one
+    returns results) forms that scene's candidate pool; pools are then consumed round-robin in
+    scene order — the same "round robin across groups" shape _download_videos_by_script_order
+    already uses for keyword groups, just grouped by scene instead of by term, so a scene late
+    in the video isn't starved by an earlier scene with many more candidates.
+
+    Every downloaded item's source record also carries that scene's emotion/
+    visual_description/transition_hint (via _material_source_record), so the Edit panel and
+    later phases (continuity scoring, quality critique) can read the shot plan back from
+    material_sources without threading a separate data structure through the pipeline.
+    """
+    logger.info("downloading videos with shot-plan scene matching")
+    candidate_groups = []
+    valid_video_urls = set()
+    found_duration = 0.0
+
+    for scene in shot_plan:
+        scene_items = []
+        matched_term = ""
+        for search_term in scene.get("search_terms") or []:
+            video_items = search_videos(
+                search_term=search_term,
+                minimum_duration=max_clip_duration,
+                video_aspect=video_aspect,
+            )
+            if not video_items:
+                continue
+            logger.info(
+                f"found {len(video_items)} videos for scene {scene.get('id')} "
+                f"via {search_term!r}"
+            )
+            matched_term = search_term
+            for item in video_items:
+                if item.url in valid_video_urls:
+                    continue
+                scene_items.append(item)
+                valid_video_urls.add(item.url)
+                found_duration += item.duration
+            # The first search term that returns anything is this scene's candidate pool — the
+            # remaining terms are fallback options for a scene whose primary term draws a
+            # blank, not meant to be merged together into one larger pool.
+            break
+
+        if scene_items:
+            candidate_groups.append((scene, matched_term, scene_items))
+
+    logger.info(
+        f"found total shot-plan video candidates: "
+        f"{sum(len(items) for _, _, items in candidate_groups)}, "
+        f"required duration: {audio_duration} seconds, found duration: {found_duration} seconds"
+    )
+
+    video_paths = []
+    material_sources: list[dict[str, Any]] = []
+    total_duration = 0.0
+    candidate_index = 0
+    while candidate_groups and total_duration <= audio_duration:
+        has_candidate = False
+        for scene, matched_term, scene_items in candidate_groups:
+            if candidate_index >= len(scene_items):
+                continue
+
+            has_candidate = True
+            item = scene_items[candidate_index]
+            try:
+                # source_info may be shared/cached across searches — copy before mutating, same
+                # discipline _search_videos_with_cache already follows for search_term.
+                item.source_info = (
+                    dict(item.source_info) if isinstance(item.source_info, dict) else {}
+                )
+                item.source_info["search_term"] = matched_term
+                for scene_field in ("emotion", "visual_description", "transition_hint"):
+                    value = scene.get(scene_field)
+                    if value:
+                        item.source_info[scene_field] = value
+
+                logger.info(
+                    f"downloading shot-plan {item.provider} video for scene "
+                    f"{scene.get('id')} ({matched_term!r})"
+                )
+                saved_video_path = save_video(
+                    video_url=item.url, save_dir=material_directory
+                )
+                if saved_video_path:
+                    logger.info(f"video saved: {saved_video_path}")
+                    video_paths.append(saved_video_path)
+                    try:
+                        material_sources.append(
+                            _material_source_record(item, saved_video_path)
+                        )
+                    except Exception as source_error:
+                        logger.warning(
+                            "failed to prepare shot-plan material source record: "
+                            f"provider={item.provider}, "
+                            f"error={type(source_error).__name__}, "
+                            f"detail={source_error}"
+                        )
+                    total_duration += min(max_clip_duration, item.duration)
+                    if total_duration > audio_duration:
+                        logger.info(
+                            f"total duration of downloaded videos: {total_duration} seconds, skip downloading more"
+                        )
+                        break
+            except Exception as e:
+                logger.error(
+                    "failed to download shot-plan material video: "
+                    f"provider={item.provider}, error={type(e).__name__}, "
+                    f"detail={_redact_request_error(e, item.url)}"
+                )
+
+        if not has_candidate:
+            break
+        candidate_index += 1
+
+    logger.success(f"downloaded {len(video_paths)} shot-plan videos")
     _persist_material_sources(task_id, material_sources)
     return video_paths
 

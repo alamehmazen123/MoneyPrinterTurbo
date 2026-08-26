@@ -727,6 +727,89 @@ class TestTaskService(unittest.TestCase):
             match_script_order=True,
         )
 
+    def test_generate_shot_plan_returns_empty_when_disabled(self):
+        params = VideoParams(video_subject="城市通勤", use_shot_plan=False)
+
+        with patch.object(tm.llm, "generate_shot_plan") as generate:
+            result = tm.generate_shot_plan("task-id", params, "script")
+
+        self.assertEqual(result, [])
+        generate.assert_not_called()
+
+    def test_generate_shot_plan_returns_empty_for_local_source(self):
+        params = VideoParams(
+            video_subject="城市通勤", use_shot_plan=True, video_source="local"
+        )
+
+        with patch.object(tm.llm, "generate_shot_plan") as generate:
+            result = tm.generate_shot_plan("task-id", params, "script")
+
+        self.assertEqual(result, [])
+        generate.assert_not_called()
+
+    def test_generate_shot_plan_calls_llm_when_enabled(self):
+        params = VideoParams(
+            video_subject="城市通勤",
+            use_shot_plan=True,
+            project_dna={"genre": "documentary"},
+            target_video_length=30,
+        )
+        scenes = [{"id": 1, "search_terms": ["city"]}]
+
+        with patch.object(
+            tm.llm, "generate_shot_plan", return_value=scenes
+        ) as generate:
+            result = tm.generate_shot_plan("task-id", params, "先城市，再地铁")
+
+        self.assertEqual(result, scenes)
+        generate.assert_called_once_with(
+            video_subject="城市通勤",
+            video_script="先城市，再地铁",
+            project_dna={"genre": "documentary"},
+            target_seconds=30,
+        )
+
+    def test_generate_shot_plan_falls_back_to_empty_on_llm_failure(self):
+        params = VideoParams(video_subject="城市通勤", use_shot_plan=True)
+
+        with patch.object(tm.llm, "generate_shot_plan", return_value=[]):
+            result = tm.generate_shot_plan("task-id", params, "script")
+
+        self.assertEqual(result, [])
+
+    def test_run_pipeline_threads_shot_plan_into_get_video_materials(self):
+        """Phase 14 wiring: once terms are generated, the pipeline must also generate a
+        shot plan and forward it to get_video_materials so material selection can use it."""
+        params = VideoParams(video_subject="城市通勤", use_shot_plan=True)
+        state = MemoryState()
+        scenes = [{"id": 1, "search_terms": ["city"]}]
+
+        with (
+            patch.object(tm, "generate_script", return_value="generated script"),
+            patch.object(tm, "generate_terms", return_value=["city"]),
+            patch.object(tm, "generate_shot_plan", return_value=scenes) as gen_plan,
+            patch.object(tm, "save_script_data"),
+            patch.object(
+                tm, "generate_audio", return_value=("audio.mp3", 5, object())
+            ),
+            patch.object(tm, "generate_subtitle", return_value="subtitle.srt"),
+            patch.object(
+                tm, "get_video_materials", return_value=["clip.mp4"]
+            ) as get_materials,
+            patch.object(
+                tm,
+                "generate_final_videos",
+                return_value=(["final.mp4"], ["combined.mp4"], []),
+            ),
+            patch.object(tm.sm, "state", state),
+        ):
+            tm.start("shot-plan-wiring-task", params)
+
+        gen_plan.assert_called_once_with(
+            "shot-plan-wiring-task", params, "generated script"
+        )
+        self.assertEqual(get_materials.call_args.kwargs["shot_plan"], scenes)
+
     def test_start_stops_before_materials_when_term_provider_fails(self):
         """
         关键词 Provider 失败后，任务必须立即结束，不能继续生成音频或下载素材。
@@ -1556,7 +1639,7 @@ class TestTaskService(unittest.TestCase):
 
         def fake_get_video_materials(
             task_id, params, video_terms, audio_duration,
-            loomloom_video_request=None, quality_stats=None,
+            loomloom_video_request=None, quality_stats=None, shot_plan=None,
         ):
             if quality_stats is not None:
                 quality_stats["duplicates_filtered"] = 5
@@ -1590,7 +1673,7 @@ class TestTaskService(unittest.TestCase):
 
         def fake_get_video_materials(
             task_id, params, video_terms, audio_duration,
-            loomloom_video_request=None, quality_stats=None,
+            loomloom_video_request=None, quality_stats=None, shot_plan=None,
         ):
             if quality_stats is not None:
                 quality_stats["duplicates_filtered"] = 1
@@ -2317,6 +2400,84 @@ class TestTaskService(unittest.TestCase):
         )
         result = tm.start(task_id=task_id, params=params)
         print(result)
+
+
+class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
+    """_enrich_clip_records_with_material_sources joins combine_videos()'s clip_records against
+    material_sources by basename. Phase 14 extends this join to carry emotion/visual_description/
+    transition_hint (set only when material._download_videos_by_shot_plan produced the clip)
+    through to the Edit feature's project.json, so the clip picker can show them."""
+
+    def setUp(self):
+        self.task_id = f"enrich-clip-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def test_carries_shot_plan_fields_when_present(self):
+        task_artifacts.write_script_data(self.task_id, {
+            "script": "test script",
+            "search_terms": ["doctor"],
+            "material_sources": [
+                {
+                    "local_file": "/cache/doctor-clip.mp4",
+                    "search_term": "doctor",
+                    "provider": "pexels",
+                    "emotion": "hopeful",
+                    "visual_description": "a doctor reviewing a chart",
+                    "transition_hint": "dissolve",
+                },
+            ],
+            "params": VideoParams(video_subject="test").model_dump(mode="json"),
+        })
+        clip_records = [
+            {"id": "clip-a", "source_file_path": "/local/task/clips/doctor-clip.mp4"},
+        ]
+
+        result = tm._enrich_clip_records_with_material_sources(self.task_id, clip_records)
+
+        self.assertEqual(result[0]["emotion"], "hopeful")
+        self.assertEqual(result[0]["visual_description"], "a doctor reviewing a chart")
+        self.assertEqual(result[0]["transition_hint"], "dissolve")
+
+    def test_shot_plan_fields_are_none_when_absent(self):
+        task_artifacts.write_script_data(self.task_id, {
+            "script": "test script",
+            "search_terms": ["doctor"],
+            "material_sources": [
+                {"local_file": "/cache/doctor-clip.mp4", "search_term": "doctor",
+                 "provider": "pexels"},
+            ],
+            "params": VideoParams(video_subject="test").model_dump(mode="json"),
+        })
+        clip_records = [
+            {"id": "clip-a", "source_file_path": "/local/task/clips/doctor-clip.mp4"},
+        ]
+
+        result = tm._enrich_clip_records_with_material_sources(self.task_id, clip_records)
+
+        self.assertIsNone(result[0]["emotion"])
+        self.assertIsNone(result[0]["visual_description"])
+        self.assertIsNone(result[0]["transition_hint"])
+
+    def test_shot_plan_fields_are_none_when_source_unmatched(self):
+        task_artifacts.write_script_data(self.task_id, {
+            "script": "test script",
+            "search_terms": [],
+            "material_sources": [],
+            "params": VideoParams(video_subject="test").model_dump(mode="json"),
+        })
+        clip_records = [
+            {"id": "clip-a", "source_file_path": "/local/task/clips/unmatched.mp4"},
+        ]
+
+        result = tm._enrich_clip_records_with_material_sources(self.task_id, clip_records)
+
+        self.assertIsNone(result[0]["search_term"])
+        self.assertIsNone(result[0]["emotion"])
+        self.assertIsNone(result[0]["visual_description"])
+        self.assertIsNone(result[0]["transition_hint"])
 
 
 class TestRegenerateClip(unittest.TestCase):

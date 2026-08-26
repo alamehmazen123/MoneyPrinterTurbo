@@ -188,6 +188,10 @@ class VideoParams(BaseModel):
     # custom_system_prompt/video_script_prompt. None/empty means "no brief set," identical to
     # today's behavior.
     project_dna: Optional[dict] = None
+    # Structured shot plan (video-quality roadmap Release 4, Phase 14): opt-in and off by
+    # default — replaces the flat generate_terms() search-term list with a scene-by-scene plan
+    # (see llm.generate_shot_plan). Off means today's material-selection behavior is unchanged.
+    use_shot_plan: bool = False
 
 
 class SubtitleRequest(BaseModel):

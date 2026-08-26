@@ -709,6 +709,41 @@ class TestMaterialTlsVerification(unittest.TestCase):
         self.assertNotIn("/Users/example", serialized)
         self.assertNotIn("private@example.com", serialized)
 
+    def test_material_source_record_carries_shot_plan_scene_fields(self):
+        """video-quality roadmap Phase 14: emotion/visual_description/transition_hint set by
+        _download_videos_by_shot_plan must flow through into the persisted record, purely
+        additively — every other selection path simply never sets these keys."""
+        item = material.MaterialInfo(
+            provider="pexels",
+            url="https://cdn.example.com/video.mp4",
+            duration=5,
+            source_info={
+                "search_term": "worried mother kitchen",
+                "emotion": "concern",
+                "visual_description": "a mother looking worriedly at food",
+                "transition_hint": "cut",
+            },
+        )
+
+        record = material._material_source_record(item, "/tmp/vid.mp4")
+
+        self.assertEqual(record["emotion"], "concern")
+        self.assertEqual(record["visual_description"], "a mother looking worriedly at food")
+        self.assertEqual(record["transition_hint"], "cut")
+
+    def test_material_source_record_omits_scene_fields_when_absent(self):
+        item = material.MaterialInfo(
+            provider="pexels",
+            url="https://cdn.example.com/video.mp4",
+            duration=5,
+            source_info={"search_term": "city"},
+        )
+
+        record = material._material_source_record(item, "/tmp/vid.mp4")
+
+        for field in ("emotion", "visual_description", "transition_hint"):
+            self.assertNotIn(field, record)
+
     def test_download_videos_can_round_robin_terms_in_script_order(self):
         """
         开启按文案顺序匹配素材后，不能让第一个关键词的多个候选先把
@@ -813,6 +848,133 @@ class TestMaterialTlsVerification(unittest.TestCase):
             [source["local_file"] for source in recorded_sources],
             ["a1.mp4", "b1.mp4", "a2.mp4"],
         )
+
+    def test_download_videos_follows_shot_plan_scene_order_and_tags_metadata(self):
+        """video-quality roadmap Phase 14: a shot plan downloads round-robin by SCENE (not by
+        term), and every downloaded item's material_source record carries that scene's
+        emotion/visual_description/transition_hint."""
+        shot_plan = [
+            {
+                "id": 1,
+                "search_terms": ["worried mother kitchen"],
+                "emotion": "concern",
+                "visual_description": "a mother looking worriedly at food",
+                "transition_hint": "cut",
+            },
+            {
+                "id": 2,
+                "search_terms": ["doctor explaining"],
+                "emotion": "trust",
+                "visual_description": "a doctor calmly explaining prevention",
+                "transition_hint": "dissolve",
+            },
+        ]
+        search_results = {
+            "worried mother kitchen": [
+                material.MaterialInfo(
+                    provider="pexels", url="https://v.example/a1.mp4", duration=3,
+                    source_info={"asset_id": "a1"},
+                ),
+                material.MaterialInfo(
+                    provider="pexels", url="https://v.example/a2.mp4", duration=3,
+                    source_info={"asset_id": "a2"},
+                ),
+            ],
+            "doctor explaining": [
+                material.MaterialInfo(
+                    provider="pexels", url="https://v.example/b1.mp4", duration=3,
+                    source_info={"asset_id": "b1"},
+                ),
+            ],
+        }
+        downloaded_urls = []
+
+        def fake_search(search_term, minimum_duration, video_aspect):
+            return search_results[search_term]
+
+        def fake_save_video(video_url, save_dir=""):
+            downloaded_urls.append(video_url)
+            return f"/tmp/{video_url.rsplit('/', 1)[-1]}"
+
+        with (
+            patch.dict(config.app, {"material_directory": ""}),
+            patch.object(material, "search_videos_pexels", side_effect=fake_search),
+            patch.object(material, "save_video", side_effect=fake_save_video),
+            patch.object(
+                material.material_cache, "load_material_search_cache", return_value=None
+            ),
+            patch.object(material.material_cache, "save_material_search_cache"),
+            patch.object(
+                material.task_artifacts, "patch_script_data", return_value=True
+            ) as patch_script,
+        ):
+            result = material.download_videos(
+                task_id="shot-plan-materials",
+                search_terms=[],
+                source="pexels",
+                audio_duration=7,
+                max_clip_duration=3,
+                shot_plan=shot_plan,
+            )
+
+        # Round-robin by scene: scene 1's first candidate, then scene 2's only candidate, then
+        # scene 1's second candidate — not scene 1's whole pool before scene 2 gets a turn.
+        self.assertEqual(
+            downloaded_urls,
+            ["https://v.example/a1.mp4", "https://v.example/b1.mp4", "https://v.example/a2.mp4"],
+        )
+        self.assertEqual(result, ["/tmp/a1.mp4", "/tmp/b1.mp4", "/tmp/a2.mp4"])
+
+        recorded_sources = patch_script.call_args.kwargs["material_sources"]
+        by_asset_id = {source["asset_id"]: source for source in recorded_sources}
+        self.assertEqual(by_asset_id["a1"]["emotion"], "concern")
+        self.assertEqual(by_asset_id["a1"]["search_term"], "worried mother kitchen")
+        self.assertEqual(by_asset_id["b1"]["emotion"], "trust")
+        self.assertEqual(by_asset_id["b1"]["transition_hint"], "dissolve")
+        self.assertEqual(by_asset_id["a2"]["visual_description"], "a mother looking worriedly at food")
+
+    def test_download_videos_shot_plan_falls_back_to_second_term_when_first_draws_a_blank(self):
+        shot_plan = [
+            {
+                "id": 1,
+                "search_terms": ["nonexistent term", "backup term"],
+                "emotion": "neutral",
+            },
+        ]
+
+        def fake_search(search_term, minimum_duration, video_aspect):
+            if search_term == "backup term":
+                return [
+                    material.MaterialInfo(
+                        provider="pexels", url="https://v.example/c1.mp4", duration=3,
+                        source_info={"asset_id": "c1"},
+                    ),
+                ]
+            return []
+
+        with (
+            patch.dict(config.app, {"material_directory": ""}),
+            patch.object(material, "search_videos_pexels", side_effect=fake_search),
+            patch.object(
+                material, "save_video",
+                side_effect=lambda video_url, save_dir="": "/tmp/c1.mp4",
+            ),
+            patch.object(
+                material.material_cache, "load_material_search_cache", return_value=None
+            ),
+            patch.object(material.material_cache, "save_material_search_cache"),
+            patch.object(material.task_artifacts, "patch_script_data", return_value=True),
+        ):
+            result = material.download_videos(
+                task_id="shot-plan-fallback",
+                search_terms=[],
+                source="pexels",
+                audio_duration=3,
+                max_clip_duration=3,
+                shot_plan=shot_plan,
+            )
+
+        self.assertEqual(result, ["/tmp/c1.mp4"])
 
     def test_material_source_persistence_failure_does_not_break_download(self):
         """辅助任务记录失败时，已经下载成功的素材仍应正常返回给成片主流程。"""

@@ -379,6 +379,34 @@ def generate_terms(task_id, params, video_script):
     return video_terms
 
 
+def generate_shot_plan(task_id, params, video_script):
+    """
+    Structured shot plan (video-quality roadmap Release 4, Phase 14) — opt-in, off by default.
+    Only runs when params.use_shot_plan is set and there's actually something to search for
+    ("local" materials have no search step at all). Returns [] on any failure or when disabled;
+    callers fall back to the flat generate_terms() list already computed above, the same
+    graceful-degradation posture llm.generate_shot_plan itself already follows.
+    """
+    if not getattr(params, "use_shot_plan", False) or params.video_source == "local":
+        return []
+
+    logger.info("\n\n## generating shot plan")
+    shot_plan = llm.generate_shot_plan(
+        video_subject=params.video_subject,
+        video_script=video_script,
+        project_dna=getattr(params, "project_dna", None),
+        target_seconds=params.target_video_length,
+    )
+    if not shot_plan:
+        logger.warning(
+            "shot plan generation failed or returned nothing, "
+            "falling back to keyword search"
+        )
+        return []
+
+    return shot_plan
+
+
 def save_script_data(task_id, video_script, video_terms, params):
     script_data = {
         "script": video_script,
@@ -703,6 +731,7 @@ def _gather_layered_materials(
     audio_duration,
     layers: tuple[str, ...],
     quality_stats: dict | None = None,
+    shot_plan: list[dict] | None = None,
 ) -> list[str]:
     """Fills the total material-duration budget by walking `layers` in order, each
     contributing footage until the budget is met — the same "collect what's already vetted,
@@ -768,6 +797,7 @@ def _gather_layered_materials(
                     max_clip_duration=params.video_clip_duration,
                     match_script_order=params.match_materials_to_script,
                     quality_stats=quality_stats,
+                    shot_plan=shot_plan,
                 )
                 or []
             )
@@ -795,6 +825,7 @@ def get_video_materials(
     audio_duration,
     loomloom_video_request: loomloom.LoomLoomConfirmedVideoRequest | None = None,
     quality_stats: dict | None = None,
+    shot_plan: list[dict] | None = None,
 ):
     if params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
@@ -843,6 +874,7 @@ def get_video_materials(
                 max_clip_duration=params.video_clip_duration,
                 match_script_order=params.match_materials_to_script,
                 quality_stats=quality_stats,
+                shot_plan=shot_plan,
             ) or []
 
         combined = local_paths + downloaded_videos
@@ -883,6 +915,7 @@ def get_video_materials(
             audio_duration,
             layers_by_source[params.video_source],
             quality_stats=quality_stats,
+            shot_plan=shot_plan,
         )
         if not combined:
             _mark_task_failed(
@@ -971,6 +1004,7 @@ def get_video_materials(
             max_clip_duration=params.video_clip_duration,
             match_script_order=params.match_materials_to_script,
             quality_stats=quality_stats,
+            shot_plan=shot_plan,
         )
         if not downloaded_videos:
             _mark_task_failed(
@@ -1002,10 +1036,18 @@ def _enrich_clip_records_with_material_sources(task_id, clip_records):
             clip["search_term"] = source.get("search_term")
             clip["provider"] = source.get("provider")
             clip["asset_id"] = source.get("asset_id")
+            # Shot-plan provenance (video-quality roadmap Release 4, Phase 14) — only present
+            # when the clip was picked via material._download_videos_by_shot_plan.
+            clip["emotion"] = source.get("emotion")
+            clip["visual_description"] = source.get("visual_description")
+            clip["transition_hint"] = source.get("transition_hint")
         else:
             clip.setdefault("search_term", None)
             clip.setdefault("provider", None)
             clip.setdefault("asset_id", None)
+            clip.setdefault("emotion", None)
+            clip.setdefault("visual_description", None)
+            clip.setdefault("transition_hint", None)
         # Internal-only field, not part of project.json's schema — drop it now that the join
         # that needed it is done.
         clip.pop("source_file_path", None)
@@ -2405,6 +2447,7 @@ def _run_pipeline(
 
     # 2. Generate terms
     video_terms = ""
+    shot_plan: list[dict] = []
     if params.video_source != "local":
         video_terms = generate_terms(task_id, params, video_script)
         if not video_terms:
@@ -2413,6 +2456,7 @@ def _run_pipeline(
                 "terms",
                 "failed to generate video search terms",
             )
+        shot_plan = generate_shot_plan(task_id, params, video_script)
 
     save_script_data(task_id, video_script, video_terms, params)
 
@@ -2488,6 +2532,7 @@ def _run_pipeline(
         audio_duration,
         loomloom_video_request=loomloom_video_request,
         quality_stats=material_quality_stats,
+        shot_plan=shot_plan,
     )
     if not downloaded_videos:
         return _mark_task_failed(
