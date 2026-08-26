@@ -282,6 +282,113 @@ def _get_temp_audio_dir(output_dir: str) -> str:
     return output_dir
 
 
+def _duck_bgm_clip(
+    bgm_clip, speech_windows: List[Tuple[float, float]], output_dir: str
+) -> str | None:
+    """
+    Render bgm_clip (already volume-scaled/faded/looped to the video's full length) to a
+    temp file and duck it under the given narration windows via ffmpeg.
+
+    Ducking must run against the POST-loop, full-video-length audio: speech_windows are
+    absolute video-timeline positions, and the raw bgm source file is often much shorter
+    than that before AudioLoop repeats it. Returns the ducked file's path, or None if
+    there's nothing to duck or the ffmpeg pass fails — the caller then keeps using the
+    flat-volume bgm_clip unchanged. Never raises: audio mastering degrades, it doesn't
+    break the render.
+    """
+    duck_filter = ffmpeg_filters.build_ducking_filter(
+        ffmpeg_filters.merge_speech_windows(speech_windows)
+    )
+    if not duck_filter:
+        return None
+
+    rendered_path = os.path.join(output_dir, f".bgm-prelim-{uuid.uuid4().hex}.wav")
+    ducked_path = os.path.join(output_dir, f".bgm-ducked-{uuid.uuid4().hex}.wav")
+    try:
+        bgm_clip.write_audiofile(rendered_path, logger=None)
+        command = [
+            utils.get_ffmpeg_binary(),
+            "-y",
+            "-i",
+            rendered_path,
+            "-af",
+            duck_filter,
+            ducked_path,
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            logger.warning(
+                "failed to duck BGM audio, using flat volume instead: "
+                f"{(result.stderr or result.stdout or '').strip()[:300]}"
+            )
+            delete_files(ducked_path)
+            return None
+        return ducked_path
+    except Exception as e:
+        logger.warning(f"failed to duck BGM audio, using flat volume instead: {str(e)}")
+        delete_files(ducked_path)
+        return None
+    finally:
+        delete_files(rendered_path)
+
+
+def _apply_audio_mastering(video_file: str, threads: int = 2) -> None:
+    """
+    Post-process the final muxed output: two-pass loudnorm (EBU R128, ~-14 LUFS) plus a
+    safety limiter on its audio track, remuxed with the untouched video stream via
+    stream copy (-c:v copy, no re-encode).
+
+    Runs after the render has already succeeded, so any failure here (no audio stream,
+    ffmpeg error, etc.) must leave the existing output file alone rather than losing a
+    finished render over a mastering step — never raises.
+    """
+    ffmpeg_binary = utils.get_ffmpeg_binary()
+    temp_output = f"{video_file}.mastered.mp4"
+    try:
+        measure_command = [
+            ffmpeg_binary,
+            "-i",
+            video_file,
+            "-af",
+            ffmpeg_filters.build_loudnorm_measure_filter(),
+            "-f",
+            "null",
+            "-",
+        ]
+        measure_result = subprocess.run(
+            measure_command, capture_output=True, text=True, check=False
+        )
+        measured = ffmpeg_filters.parse_loudnorm_measurement(measure_result.stderr or "")
+
+        apply_command = [
+            ffmpeg_binary,
+            "-y",
+            "-i",
+            video_file,
+            "-af",
+            ffmpeg_filters.build_loudnorm_apply_filter(measured),
+            "-c:v",
+            "copy",
+            "-threads",
+            str(threads or 2),
+            temp_output,
+        ]
+        apply_result = subprocess.run(
+            apply_command, capture_output=True, text=True, check=False
+        )
+        if apply_result.returncode != 0:
+            logger.warning(
+                "audio mastering pass failed, keeping unmastered output: "
+                f"{(apply_result.stderr or '').strip()[:300]}"
+            )
+            delete_files(temp_output)
+            return
+        os.replace(temp_output, video_file)
+    except Exception as e:
+        logger.warning(f"audio mastering pass failed, keeping unmastered output: {str(e)}")
+        delete_files(temp_output)
+
+
 def _fallback_write_videofile(clip, output_file: str, failed_codec: str, reason: str, **kwargs):
     """
     硬件编码失败后用 libx264 重试，只有重试成功才禁用该硬件编码器。
@@ -1592,6 +1699,10 @@ def generate_video(
         # every combination (subtitles only, logo only, both, or neither), rather than nesting
         # the logo inside the subtitle-only branch and silently skipping it otherwise.
         overlay_layers = [video_clip]
+        # Populated from subtitle cue timings below (if subtitles are enabled) and used by the
+        # BGM ducking step further down — narration timing is the whole signal ducking needs,
+        # and subtitle cues already line up with it word-for-word, so no separate analysis pass.
+        speech_windows: list[tuple[float, float]] = []
 
         if subtitle_path and os.path.exists(subtitle_path):
             sub = clip_stack.enter_context(
@@ -1602,6 +1713,7 @@ def generate_video(
                 )
             )
             for item in sub.subtitles:
+                speech_windows.append((float(item[0][0]), float(item[0][1])))
                 overlay_layers.append(create_text_clip(subtitle_item=item))
 
         if params.logo_enabled and params.logo_file:
@@ -1669,6 +1781,19 @@ def generate_video(
                     bgm_effects.append(afx.AudioLoop(duration=video_clip.duration))
                 bgm_source_clip = clip_stack.enter_context(AudioFileClip(bgm_file))
                 bgm_clip = bgm_source_clip.with_effects(bgm_effects)
+
+                # Phase 5 ducking: quiet the BGM under narration, let it swell in the gaps
+                # between sentences — reuses subtitle cue timing already captured above as the
+                # narration-active signal, no separate audio analysis. Skipped (silently, not
+                # an error) when there's nothing to duck against, e.g. subtitles disabled.
+                if speech_windows:
+                    ducked_bgm_path = _duck_bgm_clip(
+                        bgm_clip, speech_windows, output_dir
+                    )
+                    if ducked_bgm_path:
+                        bgm_clip = clip_stack.enter_context(AudioFileClip(ducked_bgm_path))
+                        clip_stack.callback(lambda p=ducked_bgm_path: delete_files(p))
+
                 audio_clip = CompositeAudioClip([audio_clip, bgm_clip])
             except Exception:
                 bgm_mix_succeeded = False
@@ -1696,6 +1821,10 @@ def generate_video(
             logger=None,
             fps=fps,
         )
+        # Phase 5 mastering: normalize final loudness to a consistent target and add a
+        # safety limiter, regardless of whether BGM mixing ran — narration-only renders
+        # get the same consistent loudness target as BGM-mixed ones.
+        _apply_audio_mastering(output_file, threads=params.n_threads or 2)
         return bgm_mix_succeeded
 
 

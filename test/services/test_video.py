@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -1717,6 +1718,99 @@ class TestCoverResizeDimensions(unittest.TestCase):
         # already special-cases elsewhere (see TestMaterialResolutionTolerance above) — cover
         # sizing must handle a near-but-not-exact aspect ratio without underfilling either axis.
         self._assert_covers(478, 850, 1080, 1920)
+
+
+class TestDuckBgmClip(unittest.TestCase):
+    """_duck_bgm_clip() — video quality roadmap Phase 5. Uses a real short BGM file and real
+    ffmpeg subprocess calls (not mocks), matching this file's TestRecombineClips convention for
+    functions whose whole job is shelling out to ffmpeg correctly."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        ffmpeg = utils.get_ffmpeg_binary()
+        self.bgm_file = os.path.join(self.tmp_dir, "bgm.wav")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=4", self.bgm_file],
+            check=True, capture_output=True,
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_no_speech_windows_returns_none_without_rendering(self):
+        # MagicMock(spec=[]) has no callable attributes at all — if the function tried to
+        # render or duck anything, calling write_audiofile on it would raise AttributeError.
+        result = vd._duck_bgm_clip(MagicMock(spec=[]), [], self.tmp_dir)
+        self.assertIsNone(result)
+
+    def test_ducks_real_bgm_file_and_returns_a_playable_result(self):
+        bgm_clip = vd.AudioFileClip(self.bgm_file)
+        try:
+            result = vd._duck_bgm_clip(bgm_clip, [(1.0, 2.0)], self.tmp_dir)
+            self.assertIsNotNone(result)
+            self.assertTrue(os.path.exists(result))
+
+            ducked = vd.AudioFileClip(result)
+            try:
+                self.assertAlmostEqual(ducked.duration, 4.0, delta=0.5)
+            finally:
+                ducked.close()
+        finally:
+            bgm_clip.close()
+
+        # No stray prelim-render temp file should survive.
+        leftovers = [f for f in os.listdir(self.tmp_dir) if f.startswith(".bgm-prelim-")]
+        self.assertEqual(leftovers, [])
+
+    def test_write_failure_degrades_to_none_without_raising(self):
+        failing_clip = MagicMock()
+        failing_clip.write_audiofile.side_effect = OSError("disk full")
+        result = vd._duck_bgm_clip(failing_clip, [(1.0, 2.0)], self.tmp_dir)
+        self.assertIsNone(result)
+
+
+class TestApplyAudioMastering(unittest.TestCase):
+    """_apply_audio_mastering() — video quality roadmap Phase 5's post-process loudnorm +
+    limiter pass. Real ffmpeg subprocess calls against a real short generated clip, matching
+    TestRecombineClips/TestDuckBgmClip's convention for ffmpeg-shelling functions."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        ffmpeg = utils.get_ffmpeg_binary()
+        self.video_file = os.path.join(self.tmp_dir, "video.mp4")
+        subprocess.run(
+            [
+                ffmpeg, "-y",
+                "-f", "lavfi", "-i", "color=c=red:s=640x360:d=3",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                "-shortest", "-c:v", "libx264", "-c:a", "aac",
+                self.video_file,
+            ],
+            check=True, capture_output=True,
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_masters_audio_in_place_and_preserves_video_duration(self):
+        vd._apply_audio_mastering(self.video_file)
+
+        self.assertTrue(os.path.exists(self.video_file))
+        clip = VideoFileClip(self.video_file)
+        try:
+            self.assertAlmostEqual(clip.duration, 3.0, delta=0.5)
+        finally:
+            vd.close_clip(clip)
+
+        leftovers = [f for f in os.listdir(self.tmp_dir) if f.endswith(".mastered.mp4")]
+        self.assertEqual(leftovers, [])
+
+    def test_missing_input_file_degrades_without_raising(self):
+        missing_path = os.path.join(self.tmp_dir, "does-not-exist.mp4")
+        vd._apply_audio_mastering(missing_path)  # must not raise
+
+        leftovers = [f for f in os.listdir(self.tmp_dir) if f.endswith(".mastered.mp4")]
+        self.assertEqual(leftovers, [])
 
 
 if __name__ == "__main__":

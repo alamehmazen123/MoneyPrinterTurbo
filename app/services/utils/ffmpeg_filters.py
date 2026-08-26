@@ -12,8 +12,10 @@ cross-dissolves each clip into the next.
 
 from __future__ import annotations
 
+import json
 import random
-from typing import List, Sequence
+import re
+from typing import Any, List, Sequence, Tuple
 
 # ffmpeg's built-in xfade transition names (58 total as of ffmpeg 8.x) — this is the curated
 # subset actually used here, not the full list. See `ffmpeg -h filter=xfade`.
@@ -167,3 +169,117 @@ def build_xfade_filter_complex(
         previous_label = output_label
 
     return ";".join(parts), "vout"
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: audio mastering — loudness normalization, limiter, BGM ducking
+# ---------------------------------------------------------------------------
+
+# -14 LUFS integrated loudness is a common target for mobile/social short-form video (louder
+# than streaming music's -14 to -16 LUFS convention would be too hot; broadcast's -23/-24 LUFS
+# would read as too quiet on a phone speaker in a noisy environment).
+LOUDNORM_TARGET_I = -14.0
+LOUDNORM_TARGET_TP = -1.5
+LOUDNORM_TARGET_LRA = 11.0
+# The brick-wall ceiling for the safety limiter chained after loudnorm — deliberately a little
+# under loudnorm's own TP target so the limiter is a backstop for measurement error, not doing
+# the primary peak control itself.
+LIMITER_CEILING_DB = -1.0
+
+_LOUDNORM_JSON_RE = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}", re.DOTALL)
+
+
+def _db_to_linear(db: float) -> float:
+    return 10 ** (db / 20)
+
+
+def build_loudnorm_measure_filter(
+    target_i: float = LOUDNORM_TARGET_I,
+    target_tp: float = LOUDNORM_TARGET_TP,
+    target_lra: float = LOUDNORM_TARGET_LRA,
+) -> str:
+    """First pass: measure-only loudnorm, printing EBU R128 stats as JSON to stderr for
+    parse_loudnorm_measurement() to consume. Two-pass loudnorm is meaningfully more accurate
+    than single-pass — the second pass corrects for the first pass's own measurement instead of
+    normalizing blind."""
+    return f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+
+
+def parse_loudnorm_measurement(ffmpeg_stderr: str) -> dict[str, Any] | None:
+    """Extracts the JSON block ffmpeg's loudnorm measure pass prints to stderr (values are
+    JSON strings, e.g. "-21.75", not numbers — ffmpeg's own quirk, harmless since
+    build_loudnorm_apply_filter just interpolates them back into another filter string).
+    Returns None if the expected block isn't found (e.g. a near-silent or malformed input) —
+    the caller falls back to single-pass normalization rather than failing the whole render
+    over a mastering step."""
+    match = _LOUDNORM_JSON_RE.search(ffmpeg_stderr)
+    if not match:
+        return None
+    try:
+        return json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+
+
+def build_loudnorm_apply_filter(
+    measured: dict[str, Any] | None,
+    target_i: float = LOUDNORM_TARGET_I,
+    target_tp: float = LOUDNORM_TARGET_TP,
+    target_lra: float = LOUDNORM_TARGET_LRA,
+    limiter_ceiling_db: float = LIMITER_CEILING_DB,
+) -> str:
+    """Second pass: applies loudnorm using the first pass's measured values when available,
+    falling back to single-pass mode otherwise. Always chains a brick-wall alimiter afterwards
+    so normalization can never introduce clipping, regardless of measurement accuracy — this is
+    the "safety limiter" half of Phase 5, applied unconditionally rather than only when
+    ducking/normalization actually pushed something hot."""
+    if measured:
+        loudnorm = (
+            f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:"
+            f"measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:"
+            f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:"
+            f"offset={measured.get('target_offset', 0)}:linear=true:print_format=summary"
+        )
+    else:
+        loudnorm = f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=summary"
+    limiter = f"alimiter=limit={_db_to_linear(limiter_ceiling_db):.6f}"
+    return f"{loudnorm},{limiter}"
+
+
+def merge_speech_windows(
+    windows: Sequence[Tuple[float, float]], min_gap_seconds: float = 0.4
+) -> List[Tuple[float, float]]:
+    """Merges adjacent/overlapping narration windows (e.g. per-line subtitle cue timings) into
+    continuous spans, closing any gap shorter than min_gap_seconds. A word-or-two micro-pause
+    between subtitle cues shouldn't cause the background music to visibly swell and duck again
+    a fraction of a second later — only a real pause between sentences/paragraphs should."""
+    if not windows:
+        return []
+    sorted_windows = sorted(windows)
+    merged = [tuple(sorted_windows[0])]
+    for start, end in sorted_windows[1:]:
+        last_start, last_end = merged[-1]
+        if start - last_end <= min_gap_seconds:
+            merged[-1] = (last_start, max(last_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def build_ducking_filter(
+    speech_windows: Sequence[Tuple[float, float]], duck_level: float = 0.35
+) -> str:
+    """Builds a BGM audio-filter string that reduces volume to duck_level during each
+    [start, end) window (typically narration spans, pre-merged via merge_speech_windows) and
+    leaves it at full volume everywhere else — an editor's ear reads a music bed that swells in
+    the gaps between sentences as far more intentional than one at a single flat level under
+    the entire narration. Returns "" for no windows (nothing to duck against, e.g. subtitles
+    disabled), which the caller treats as "skip ducking, keep the flat bgm_volume behavior."
+    """
+    if not speech_windows:
+        return ""
+    clauses = [
+        f"volume=volume={duck_level}:enable='between(t,{start:.3f},{end:.3f})'"
+        for start, end in speech_windows
+    ]
+    return ",".join(clauses)

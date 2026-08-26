@@ -129,5 +129,116 @@ class TestBuildXfadeFilterComplex(unittest.TestCase):
             self.assertRegex(clause, pattern)
 
 
+class TestLoudnormMeasurement(unittest.TestCase):
+    _REAL_FFMPEG_STDERR = """
+frame=  132 fps=0.0 q=-0.0 size=N/A time=00:00:03.00 bitrate=N/A speed=43.4x
+[Parsed_loudnorm_0 @ 0000022477320940]
+{
+\t"input_i" : "-21.75",
+\t"input_tp" : "-18.06",
+\t"input_lra" : "0.00",
+\t"input_thresh" : "-31.75",
+\t"output_i" : "-13.95",
+\t"output_tp" : "-10.27",
+\t"output_lra" : "0.00",
+\t"output_thresh" : "-23.95",
+\t"normalization_type" : "dynamic",
+\t"target_offset" : "-0.05"
+}
+[out#0/null @ 00000224759c34c0] video:0KiB audio:1125KiB
+"""
+
+    def test_measure_filter_requests_json_output(self):
+        filter_string = ff.build_loudnorm_measure_filter()
+        self.assertIn("print_format=json", filter_string)
+        self.assertIn(f"I={ff.LOUDNORM_TARGET_I}", filter_string)
+
+    def test_parses_real_ffmpeg_loudnorm_stderr_output(self):
+        measured = ff.parse_loudnorm_measurement(self._REAL_FFMPEG_STDERR)
+        self.assertIsNotNone(measured)
+        self.assertEqual(measured["input_i"], "-21.75")
+        self.assertEqual(measured["target_offset"], "-0.05")
+
+    def test_returns_none_when_no_json_block_present(self):
+        self.assertIsNone(ff.parse_loudnorm_measurement("some unrelated ffmpeg output"))
+
+    def test_returns_none_on_malformed_json(self):
+        self.assertIsNone(
+            ff.parse_loudnorm_measurement('{"input_i" : "-21.75", "broken": }')
+        )
+
+
+class TestBuildLoudnormApplyFilter(unittest.TestCase):
+    def test_uses_measured_values_when_available(self):
+        measured = {
+            "input_i": "-21.75",
+            "input_tp": "-18.06",
+            "input_lra": "0.00",
+            "input_thresh": "-31.75",
+            "target_offset": "-0.05",
+        }
+        filter_string = ff.build_loudnorm_apply_filter(measured)
+        self.assertIn("measured_I=-21.75", filter_string)
+        self.assertIn("measured_TP=-18.06", filter_string)
+        self.assertIn("linear=true", filter_string)
+        self.assertIn("alimiter=limit=", filter_string)
+
+    def test_falls_back_to_single_pass_when_measurement_missing(self):
+        filter_string = ff.build_loudnorm_apply_filter(None)
+        self.assertNotIn("measured_I", filter_string)
+        self.assertIn(f"I={ff.LOUDNORM_TARGET_I}", filter_string)
+        self.assertIn("alimiter=limit=", filter_string)
+
+    def test_limiter_ceiling_is_a_valid_alimiter_linear_range(self):
+        # alimiter's `limit` option accepts 0.0625 to 1 (linear amplitude) — a filter string
+        # built with a dB ceiling outside that range would silently misbehave in ffmpeg.
+        filter_string = ff.build_loudnorm_apply_filter(None, limiter_ceiling_db=-1.0)
+        limit_value = float(filter_string.split("alimiter=limit=")[1])
+        self.assertGreaterEqual(limit_value, 0.0625)
+        self.assertLessEqual(limit_value, 1.0)
+
+
+class TestMergeSpeechWindows(unittest.TestCase):
+    def test_empty_input_returns_empty(self):
+        self.assertEqual(ff.merge_speech_windows([]), [])
+
+    def test_single_window_unchanged(self):
+        self.assertEqual(ff.merge_speech_windows([(1.0, 2.0)]), [(1.0, 2.0)])
+
+    def test_merges_windows_with_small_gap(self):
+        # gap of 0.2s < default 0.4s threshold -> merged into one span
+        result = ff.merge_speech_windows([(1.0, 2.0), (2.2, 3.0)])
+        self.assertEqual(result, [(1.0, 3.0)])
+
+    def test_keeps_windows_separate_when_gap_is_large(self):
+        result = ff.merge_speech_windows([(1.0, 2.0), (5.0, 6.0)])
+        self.assertEqual(result, [(1.0, 2.0), (5.0, 6.0)])
+
+    def test_sorts_out_of_order_input(self):
+        result = ff.merge_speech_windows([(5.0, 6.0), (1.0, 2.0)])
+        self.assertEqual(result, [(1.0, 2.0), (5.0, 6.0)])
+
+    def test_merges_overlapping_windows(self):
+        result = ff.merge_speech_windows([(1.0, 3.0), (2.0, 4.0)])
+        self.assertEqual(result, [(1.0, 4.0)])
+
+    def test_respects_custom_gap_threshold(self):
+        result = ff.merge_speech_windows([(1.0, 2.0), (2.5, 3.0)], min_gap_seconds=0.1)
+        self.assertEqual(result, [(1.0, 2.0), (2.5, 3.0)])
+
+
+class TestBuildDuckingFilter(unittest.TestCase):
+    def test_empty_windows_returns_empty_string(self):
+        self.assertEqual(ff.build_ducking_filter([]), "")
+
+    def test_one_clause_per_window(self):
+        # Naively splitting on "," would wrongly cut inside between(t,a,b)'s own argument
+        # list — count filter instances by their shared prefix instead.
+        filter_string = ff.build_ducking_filter([(1.0, 2.0), (4.0, 5.5)], duck_level=0.3)
+        self.assertEqual(filter_string.count("volume=volume=0.3"), 2)
+        self.assertIn("between(t,1.000,2.000)", filter_string)
+        self.assertIn("between(t,4.000,5.500)", filter_string)
+
+
 if __name__ == "__main__":
     unittest.main()
