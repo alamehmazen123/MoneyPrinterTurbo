@@ -413,6 +413,8 @@
     "Canva + Pexels": "Canva + Pexels",
     "Canva + Pexels + Local": "Canva + Pexels + Lokal",
     "Canva Source Help": "Ruft Bilder aus deinem verbundenen Canva-Konto ab (Vorschauauflösung) und verwendet sie als visuelles Material — dieselbe Ken-Burns-Behandlung wie bei lokalen Bildmaterialien.",
-    "Canva Source Not Connected": "Verbinde zuerst dein Canva-Konto (Einstellungen > Canva), bevor du eine Canva-Videoquelle verwendest."
+    "Canva Source Not Connected": "Verbinde zuerst dein Canva-Konto (Einstellungen > Canva), bevor du eine Canva-Videoquelle verwendest.",
+    "Transition Duration": "Übergangsdauer",
+    "Transition Duration Help": "Wie lange die Überblendung zwischen benachbarten Clips dauert. Eine echte Überblendung, kein Fade pro Clip — siehe die Einstellung „Videoübergangsmodus“ oben. Wird automatisch verkürzt, wenn ein Clip zu kurz für die volle Überlappung ist."
   }
 }

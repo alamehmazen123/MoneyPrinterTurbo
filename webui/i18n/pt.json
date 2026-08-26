@@ -413,6 +413,8 @@
     "Canva + Pexels": "Canva + Pexels",
     "Canva + Pexels + Local": "Canva + Pexels + Local",
     "Canva Source Help": "Busca imagens da sua conta do Canva conectada (resolução de miniatura) e as usa como material visual, com o mesmo tratamento estilo Ken Burns dos materiais de imagem locais.",
-    "Canva Source Not Connected": "Conecte sua conta do Canva primeiro (Configurações > Canva) antes de usar uma fonte de vídeo do Canva."
+    "Canva Source Not Connected": "Conecte sua conta do Canva primeiro (Configurações > Canva) antes de usar uma fonte de vídeo do Canva.",
+    "Transition Duration": "Duração da Transição",
+    "Transition Duration Help": "Por quanto tempo dura a sobreposição de fusão cruzada entre clipes adjacentes. Uma fusão cruzada real, não um fade por clipe — veja a configuração Modo de Transição de Vídeo acima. Encurtada automaticamente se um clipe for curto demais para a sobreposição completa."
   }
 }

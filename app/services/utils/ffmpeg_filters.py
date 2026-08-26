@@ -1,0 +1,169 @@
+"""ffmpeg filter-graph construction, kept separate from app/services/video.py's orchestration
+code — see the video-quality roadmap's "Architecture note": as more processing stages
+(crossfade, motion, color) get added, building one giant `filter_complex` string inline gets
+unmaintainable fast. This module holds pure, unit-testable graph-building functions; video.py
+is the only caller that actually shells out to ffmpeg.
+
+Currently home to Phase 1 (real crossfades between clips) of that roadmap: replaces the old
+"bake a fade/slide/zoom into each clip, then hard-concat with the `concat` demuxer" approach
+(zero blending between adjacent clips' pixels) with a single `xfade` filter chain that actually
+cross-dissolves each clip into the next.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import List, Sequence
+
+# ffmpeg's built-in xfade transition names (58 total as of ffmpeg 8.x) — this is the curated
+# subset actually used here, not the full list. See `ffmpeg -h filter=xfade`.
+XFADE_FADE = "fade"
+XFADE_FADEBLACK = "fadeblack"
+XFADE_DISSOLVE = "dissolve"
+XFADE_ZOOM_IN = "zoomin"
+XFADE_CIRCLE_CROP = "circlecrop"
+XFADE_SLIDE_LEFT = "slideleft"
+XFADE_SLIDE_RIGHT = "slideright"
+XFADE_SLIDE_UP = "slideup"
+XFADE_SLIDE_DOWN = "slidedown"
+XFADE_SMOOTH_LEFT = "smoothleft"
+XFADE_SMOOTH_RIGHT = "smoothright"
+XFADE_WIPE_LEFT = "wipeleft"
+XFADE_WIPE_RIGHT = "wiperight"
+XFADE_CIRCLE_OPEN = "circleopen"
+
+_SLIDE_DIRECTIONS = (XFADE_SLIDE_LEFT, XFADE_SLIDE_RIGHT, XFADE_SLIDE_UP, XFADE_SLIDE_DOWN)
+
+# Mirrors the meaning of the existing VideoTransitionMode enum (app/models/schema.py), now
+# expressed as boundary-crossfade types instead of a per-clip baked effect. "none" isn't in
+# this table — the caller keeps using the old hard-cut demuxer concat for that mode, since
+# "no transition" doesn't need a filter graph at all.
+TRANSITION_MODE_TO_XFADE = {
+    "FadeIn": (XFADE_FADE,),
+    "FadeOut": (XFADE_FADEBLACK,),
+    "SlideIn": _SLIDE_DIRECTIONS,
+    "SlideOut": _SLIDE_DIRECTIONS,
+    "ZoomIn": (XFADE_ZOOM_IN,),
+    "ZoomOut": (XFADE_CIRCLE_CROP,),
+}
+
+# The pool Shuffle (and any mode not in the table above) picks from, boundary by boundary.
+SHUFFLE_XFADE_POOL = (
+    XFADE_FADE,
+    XFADE_DISSOLVE,
+    XFADE_SLIDE_LEFT,
+    XFADE_SLIDE_RIGHT,
+    XFADE_SLIDE_UP,
+    XFADE_SLIDE_DOWN,
+    XFADE_ZOOM_IN,
+    XFADE_CIRCLE_OPEN,
+    XFADE_SMOOTH_LEFT,
+    XFADE_SMOOTH_RIGHT,
+    XFADE_WIPE_LEFT,
+    XFADE_WIPE_RIGHT,
+)
+
+# Below this, an xfade overlap is either not worth doing (imperceptible) or risks exceeding a
+# very short clip's own duration.
+MIN_TRANSITION_DURATION_SECONDS = 0.1
+
+
+def pick_boundary_transitions(
+    transition_mode: str, boundary_count: int, rng: random.Random | None = None
+) -> List[str]:
+    """Returns one xfade transition name per boundary between adjacent clips (len ==
+    boundary_count == number of clips - 1). For a fixed mode (FadeIn, ZoomIn, ...), every
+    boundary gets a type from that mode's small set, still varied via the anti-repetition rule
+    below when the set has more than one option (e.g. SlideIn's 4 directions). For "Shuffle" (or
+    any unrecognized mode), picks randomly per boundary from the full curated pool.
+
+    Anti-repetition rule: never pick the same transition type as the immediately preceding
+    boundary when there's another option available — avoids a monotonous "fade, fade, fade"
+    run without needing any semantic analysis of what the clips actually show.
+    """
+    if boundary_count <= 0:
+        return []
+
+    rng = rng or random.Random()
+    pool = TRANSITION_MODE_TO_XFADE.get(transition_mode, SHUFFLE_XFADE_POOL)
+
+    transitions: List[str] = []
+    previous: str | None = None
+    for _ in range(boundary_count):
+        candidates = [t for t in pool if t != previous] or list(pool)
+        choice = rng.choice(candidates)
+        transitions.append(choice)
+        previous = choice
+    return transitions
+
+
+def clamp_transition_durations(
+    clip_durations: Sequence[float], requested_duration: float
+) -> List[float]:
+    """Returns one effective transition duration per boundary, each clamped so the crossfade
+    never exceeds 40% of either adjacent clip's own duration — an xfade longer than one of its
+    two inputs is an ffmpeg error, and even at 40% a very short clip (e.g. a final short loop
+    filler) would otherwise eat itself alive. Never returns a value below
+    MIN_TRANSITION_DURATION_SECONDS; a boundary whose clips are too short even for the minimum
+    gets 0.0, signaling "hard cut this one boundary" to the caller.
+    """
+    durations: List[float] = []
+    for left, right in zip(clip_durations, clip_durations[1:]):
+        cap = min(left, right) * 0.4
+        if cap < MIN_TRANSITION_DURATION_SECONDS:
+            durations.append(0.0)
+        else:
+            durations.append(min(requested_duration, cap))
+    return durations
+
+
+def build_xfade_filter_complex(
+    clip_durations: Sequence[float],
+    transitions: Sequence[str],
+    transition_durations: Sequence[float],
+) -> tuple[str, str]:
+    """Builds the `-filter_complex` graph that crossfades N clips (inputs `0:v`..`(N-1):v`) into
+    one output stream. Returns (filter_complex_string, output_label) — output_label is always
+    "vout", already stripped of brackets for direct use in a `-map` argument.
+
+    A boundary whose transition_durations entry is 0.0 (see clamp_transition_durations) still
+    gets an xfade call with duration=0 rather than being skipped — ffmpeg handles a zero-length
+    crossfade as an ordinary hard cut, so the whole chain stays one filter graph instead of
+    needing to special-case a mix of xfade'd and demuxer-concat'd segments.
+
+    Offset math: xfade's `offset` is where in the *accumulated* stream's timeline (not the
+    original per-clip timeline) the next crossfade should start blending — `duration` seconds
+    before the accumulated stream's current end, since each successful xfade shortens the
+    running total by its own duration (the overlapping region is shared, not doubled).
+    """
+    n = len(clip_durations)
+    if n == 0:
+        raise ValueError("clip_durations must not be empty")
+    if n == 1:
+        # Nothing to crossfade — the caller can just map input 0 straight through, but for a
+        # uniform interface we still hand back a (trivial) graph.
+        return "[0:v]null[vout]", "vout"
+    if len(transitions) != n - 1 or len(transition_durations) != n - 1:
+        raise ValueError(
+            "transitions and transition_durations must each have exactly "
+            "len(clip_durations) - 1 entries (one per boundary)"
+        )
+
+    parts: List[str] = []
+    accumulated_duration = clip_durations[0]
+    previous_label = "0:v"
+
+    for index in range(1, n):
+        transition_duration = transition_durations[index - 1]
+        offset = max(0.0, accumulated_duration - transition_duration)
+        output_label = "vout" if index == n - 1 else f"vxf{index}"
+        parts.append(
+            f"[{previous_label}][{index}:v]xfade="
+            f"transition={transitions[index - 1]}:"
+            f"duration={transition_duration:.3f}:"
+            f"offset={offset:.3f}[{output_label}]"
+        )
+        accumulated_duration = accumulated_duration + clip_durations[index] - transition_duration
+        previous_label = output_label
+
+    return ";".join(parts), "vout"

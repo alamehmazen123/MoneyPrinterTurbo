@@ -4241,6 +4241,37 @@ def _render_video_settings(panel, params):
                 params.video_transition_mode.value,
             )
 
+            if params.video_transition_mode != VideoTransitionMode.none:
+                # 转场是相邻片段之间的真实交叉淡化（ffmpeg xfade），而不是逐片段
+                # 独立淡入淡出后再硬切——因此这里配置的是"重叠时长"，且实际生效值
+                # 仍会按较短片段的时长再做一次裁剪，见 ffmpeg_filters.clamp_transition_durations。
+                transition_duration_key = localized_widget_key("transition_duration_slider")
+                st.session_state[transition_duration_key] = max(
+                    0.05,
+                    min(
+                        2.0,
+                        float(
+                            st.session_state.get(
+                                transition_duration_key,
+                                _saved_ui_number("transition_duration", 0.35, 0.05, 2.0),
+                            )
+                            or 0.35
+                        ),
+                    ),
+                )
+                params.transition_duration = st.slider(
+                    tr("Transition Duration"),
+                    min_value=0.05,
+                    max_value=2.0,
+                    step=0.05,
+                    format="%.2fs",
+                    key=transition_duration_key,
+                    help=tr("Transition Duration Help"),
+                )
+                _set_runtime_config(
+                    "ui", "transition_duration", params.transition_duration
+                )
+
             # 卡通风格滤镜
             video_cartoon_styles = [
                 (tr("No Cartoon Effect"), VideoCartoonStyle.none.value),

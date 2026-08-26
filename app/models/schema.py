@@ -93,6 +93,11 @@ class VideoParams(BaseModel):
     video_aspect: Optional[VideoAspect] = VideoAspect.portrait.value
     video_concat_mode: Optional[VideoConcatMode] = VideoConcatMode.random.value
     video_transition_mode: Optional[VideoTransitionMode] = None
+    # How long each crossfade overlap between adjacent clips lasts, in seconds (video-quality
+    # roadmap Phase 1 — real xfade crossfades, not the old per-clip baked fade/hard-cut). Only
+    # meaningful when video_transition_mode isn't "none"; actually-used duration per boundary
+    # is further clamped by clip length, see ffmpeg_filters.clamp_transition_durations.
+    transition_duration: float = Field(default=0.35, ge=0.05, le=2.0)
     video_cartoon_style: Optional[VideoCartoonStyle] = None
     video_clip_duration: int = Field(default=5, ge=1)
     video_clip_speed: Optional[float] = 1.0

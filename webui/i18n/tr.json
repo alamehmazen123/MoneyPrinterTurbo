@@ -413,6 +413,8 @@
     "Canva + Pexels": "Canva + Pexels",
     "Canva + Pexels + Local": "Canva + Pexels + Yerel",
     "Canva Source Help": "Bağlı Canva hesabınızdan görseller çeker (küçük resim çözünürlüğünde) ve bunları görsel materyal olarak kullanır — yerel görsel materyallerle aynı Ken-Burns tarzı işlem.",
-    "Canva Source Not Connected": "Bir Canva video kaynağı kullanmadan önce lütfen Canva hesabınızı bağlayın (Ayarlar > Canva)."
+    "Canva Source Not Connected": "Bir Canva video kaynağı kullanmadan önce lütfen Canva hesabınızı bağlayın (Ayarlar > Canva).",
+    "Transition Duration": "Geçiş Süresi",
+    "Transition Duration Help": "Bitişik klipler arasındaki çapraz geçiş örtüşmesinin ne kadar süreceği. Klip başına solma değil, gerçek bir çapraz geçiş — yukarıdaki Video Geçiş Modu ayarına bakın. Bir klip tam örtüşme için çok kısaysa otomatik olarak kısaltılır."
   }
 }

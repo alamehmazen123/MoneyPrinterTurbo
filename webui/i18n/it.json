@@ -413,6 +413,8 @@
     "Canva + Pexels": "Canva + Pexels",
     "Canva + Pexels + Local": "Canva + Pexels + Locale",
     "Canva Source Help": "Preleva immagini dal tuo account Canva collegato (risoluzione miniatura) e le usa come materiale visivo, con lo stesso trattamento in stile Ken Burns dei materiali immagine locali.",
-    "Canva Source Not Connected": "Collega prima il tuo account Canva (Impostazioni > Canva) prima di usare una fonte video Canva."
+    "Canva Source Not Connected": "Collega prima il tuo account Canva (Impostazioni > Canva) prima di usare una fonte video Canva.",
+    "Transition Duration": "Durata Transizione",
+    "Transition Duration Help": "Per quanto tempo dura la sovrapposizione in dissolvenza incrociata tra clip adiacenti. Una vera dissolvenza incrociata, non una dissolvenza per clip — vedi l'impostazione Modalità Transizione Video sopra. Accorciata automaticamente se una clip è troppo breve per la sovrapposizione completa."
   }
 }

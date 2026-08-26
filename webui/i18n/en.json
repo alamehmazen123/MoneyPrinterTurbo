@@ -478,6 +478,8 @@
     "Canva + Pexels": "Canva + Pexels",
     "Canva + Pexels + Local": "Canva + Pexels + Local",
     "Canva Source Help": "Pulls images from your connected Canva account (thumbnail resolution) and uses them as visual material, same Ken-Burns-style treatment as local image materials.",
-    "Canva Source Not Connected": "Connect your Canva account first (Settings > Canva) before using a Canva video source."
+    "Canva Source Not Connected": "Connect your Canva account first (Settings > Canva) before using a Canva video source.",
+    "Transition Duration": "Transition Duration",
+    "Transition Duration Help": "How long each crossfade overlap between adjacent clips lasts. A real cross-dissolve, not a per-clip fade — see the Video Transition Mode setting above. Automatically shortened for clips too short to fit the full overlap."
   }
 }

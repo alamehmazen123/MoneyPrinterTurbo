@@ -41,7 +41,7 @@ from app.models.schema import (
 )
 from app.services import bgm as bgm_service
 from app.services import logo as logo_service
-from app.services.utils import video_effects
+from app.services.utils import ffmpeg_filters, video_effects
 from app.utils import file_security, utils
 
 class SubClippedVideoClip:
@@ -398,6 +398,81 @@ def concat_video_clips_with_ffmpeg(
         delete_files(concat_list_file)
 
 
+def xfade_concat_video_clips_with_ffmpeg(
+    clip_files: List[str],
+    clip_durations: List[float],
+    transition_mode: str,
+    transition_duration: float,
+    output_file: str,
+    threads: int,
+    output_dir: str,
+    max_duration: float | None = None,
+):
+    """Joins clip_files with real xfade crossfades instead of the `concat` demuxer's hard cuts
+    — video-quality roadmap Phase 1. Every clip already has its final on-screen look
+    (_prepare_clip_for_slot no longer bakes a transition into it), so this is the one place a
+    transition actually gets applied, and it's a genuine cross-dissolve between adjacent clips'
+    pixels rather than two independent fade-to-black effects either side of a hard cut.
+
+    Requires len(clip_files) == len(clip_durations) >= 2 — combine_videos() already only calls
+    this when there's more than one clip; a single clip has nothing to cross-fade into.
+    """
+    if len(clip_files) != len(clip_durations):
+        raise ValueError("clip_files and clip_durations must be the same length")
+
+    boundary_count = len(clip_files) - 1
+    transitions = ffmpeg_filters.pick_boundary_transitions(transition_mode, boundary_count)
+    effective_durations = ffmpeg_filters.clamp_transition_durations(
+        clip_durations, transition_duration
+    )
+    filter_complex, output_label = ffmpeg_filters.build_xfade_filter_complex(
+        clip_durations, transitions, effective_durations
+    )
+
+    def build_command(codec: str) -> list[str]:
+        command = [utils.get_ffmpeg_binary(), "-y"]
+        for clip_file in clip_files:
+            command.extend(["-i", clip_file])
+        command.extend(
+            [
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                f"[{output_label}]",
+                "-c:v",
+                codec,
+                "-threads",
+                str(threads or 2),
+                "-pix_fmt",
+                "yuv420p",
+                "-r",
+                str(fps),
+            ]
+        )
+        if max_duration is not None and max_duration > 0:
+            command.extend(["-t", f"{max_duration:.3f}"])
+        command.append(output_file)
+        return command
+
+    def run_concat(codec: str):
+        command = build_command(codec)
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            error_message = (result.stderr or result.stdout or "").strip()
+            raise RuntimeError(error_message or "ffmpeg xfade concat failed")
+        return codec
+
+    effective_codec = _get_effective_video_codec()
+    try:
+        return run_concat(effective_codec)
+    except Exception as exc:
+        if effective_codec == _DEFAULT_VIDEO_CODEC:
+            raise
+        result_codec = run_concat(_DEFAULT_VIDEO_CODEC)
+        _disable_runtime_video_codec(effective_codec, str(exc))
+        return result_codec
+
+
 def _sanitize_image_file(image_path: str) -> str:
     # 某些本地图片虽然能被 Pillow 打开，但会因为损坏的 EXIF/eXIf 元数据导致
     # ImageClip 在解析阶段直接抛异常。这里重新导出一份“干净图片”，把坏元数据剥离掉。
@@ -591,18 +666,23 @@ def _prepare_clip_for_slot(
     video_width: int,
     video_height: int,
     normalized_clip_speed: float,
-    transition_value,
     max_clip_duration: int,
     output_path: str,
     cartoon_style: Optional[str] = None,
 ) -> Optional["SubClippedVideoClip"]:
-    """Renders one subclip into its final on-screen form — subclip, speed, letterbox/resize,
-    cartoon style, transition, max-duration cap — and writes it to output_path. Factored out of
+    """Renders one subclip into its final on-screen form — subclip, speed, cover-crop resize,
+    cartoon style, max-duration cap — and writes it to output_path. Factored out of
     combine_videos()'s main assembly loop so the post-generation Edit feature's replace-clip
     flow (task.py's regenerate_clip) can put a new piece of footage through the *exact* same
     visual pipeline as an originally-generated clip, rather than duplicating this logic.
     Returns None (logs the failure) instead of raising — matches this loop's existing behavior
-    where one bad clip is skipped, not fatal to the whole batch."""
+    where one bad clip is skipped, not fatal to the whole batch.
+
+    Transitions are no longer baked in here (video-quality roadmap Phase 1): a per-clip baked
+    fade/slide/zoom against a black background, followed by a hard-cut concat, never actually
+    blended adjacent clips' pixels together. Real crossfades now happen once, at the concat
+    step (see xfade_concat_video_clips_with_ffmpeg), so every clip this function produces is
+    just the clip itself — the boundary transition is applied when clips are joined."""
     try:
         clip = _open_video_clip_quietly(subclipped_item.file_path).subclipped(
             subclipped_item.start_time, subclipped_item.end_time
@@ -637,36 +717,7 @@ def _prepare_clip_for_slot(
                     height=video_height,
                 )
 
-        # Cartoon style is the base "look" of the clip; transitions (fade/slide/zoom) then
-        # animate on top of it, so this must run before the transition dispatch below.
         clip = video_effects.apply_cartoon_style(clip, cartoon_style)
-
-        shuffle_side = random.choice(["left", "right", "top", "bottom"])
-        if transition_value in (None, VideoTransitionMode.none.value):
-            clip = clip
-        elif transition_value == VideoTransitionMode.fade_in.value:
-            clip = video_effects.fadein_transition(clip, 1)
-        elif transition_value == VideoTransitionMode.fade_out.value:
-            clip = video_effects.fadeout_transition(clip, 1)
-        elif transition_value == VideoTransitionMode.slide_in.value:
-            clip = video_effects.slidein_transition(clip, 1, shuffle_side)
-        elif transition_value == VideoTransitionMode.slide_out.value:
-            clip = video_effects.slideout_transition(clip, 1, shuffle_side)
-        elif transition_value == VideoTransitionMode.zoom_in.value:
-            clip = video_effects.zoomin_transition(clip, 1)
-        elif transition_value == VideoTransitionMode.zoom_out.value:
-            clip = video_effects.zoomout_transition(clip, 1)
-        elif transition_value == VideoTransitionMode.shuffle.value:
-            transition_funcs = [
-                lambda c: video_effects.fadein_transition(c, 1),
-                lambda c: video_effects.fadeout_transition(c, 1),
-                lambda c: video_effects.slidein_transition(c, 1, shuffle_side),
-                lambda c: video_effects.slideout_transition(c, 1, shuffle_side),
-                lambda c: video_effects.zoomin_transition(c, 1),
-                lambda c: video_effects.zoomout_transition(c, 1),
-            ]
-            shuffle_transition = random.choice(transition_funcs)
-            clip = shuffle_transition(clip)
 
         if clip.duration > max_clip_duration:
             clip = clip.subclipped(0, max_clip_duration)
@@ -728,6 +779,7 @@ def combine_videos(
     threads: int = 2,
     clip_speed: float = 1.0,
     video_cartoon_style: VideoCartoonStyle = None,
+    transition_duration: float = 0.35,
 ) -> Tuple[str, List[dict]]:
     audio_clip = AudioFileClip(audio_file)
     try:
@@ -830,7 +882,6 @@ def combine_videos(
             video_width,
             video_height,
             normalized_clip_speed,
-            transition_value,
             max_clip_duration,
             clip_file,
             cartoon_style=cartoon_style_value,
@@ -886,14 +937,31 @@ def combine_videos(
         return combined_video_path, []
 
     clip_files = [clip.file_path for clip in processed_clips]
-    logger.info(f"concatenating {len(clip_files)} clips with ffmpeg")
-    concat_video_clips_with_ffmpeg(
-        clip_files=clip_files,
-        output_file=combined_video_path,
-        threads=threads,
-        output_dir=output_dir,
-        max_duration=audio_duration,
-    )
+    clip_durations = [clip.duration for clip in processed_clips]
+    if transition_value in (None, VideoTransitionMode.none.value) or len(clip_files) < 2:
+        logger.info(f"concatenating {len(clip_files)} clips with ffmpeg (hard cuts)")
+        concat_video_clips_with_ffmpeg(
+            clip_files=clip_files,
+            output_file=combined_video_path,
+            threads=threads,
+            output_dir=output_dir,
+            max_duration=audio_duration,
+        )
+    else:
+        logger.info(
+            f"concatenating {len(clip_files)} clips with ffmpeg "
+            f"(xfade crossfades, mode={transition_value})"
+        )
+        xfade_concat_video_clips_with_ffmpeg(
+            clip_files=clip_files,
+            clip_durations=clip_durations,
+            transition_mode=transition_value,
+            transition_duration=transition_duration,
+            output_file=combined_video_path,
+            threads=threads,
+            output_dir=output_dir,
+            max_duration=audio_duration,
+        )
 
     # Per-clip metadata for project.json — id/timeline position assigned here (not earlier),
     # after looping is resolved, so every entry (original or looped repeat) gets a unique id and
@@ -950,19 +1018,41 @@ def recombine_clips(
     already expects final-N.mp4 there, so only edit-produced revisions get their own versioned
     home under exports/.
 
-    Returns (combined_path, export_path), both absolute. Reuses concat_video_clips_with_ffmpeg
-    and generate_video verbatim — this function is thin glue, not new assembly logic.
+    Returns (combined_path, export_path), both absolute. Reuses concat_video_clips_with_ffmpeg /
+    xfade_concat_video_clips_with_ffmpeg and generate_video — this function is thin glue, not
+    new assembly logic. Uses the same real-crossfade concat as the original generation
+    (combine_videos) when params.video_transition_mode calls for one, so a clip replacement or
+    reorder doesn't regress the edited video back to hard cuts at every boundary.
     """
     exports_dir = os.path.join(output_dir, "exports")
     os.makedirs(exports_dir, exist_ok=True)
 
     combined_path = os.path.join(exports_dir, f"combined_v{export_version}.mp4")
-    concat_video_clips_with_ffmpeg(
-        clip_files=clip_file_paths,
-        output_file=combined_path,
-        threads=threads,
-        output_dir=exports_dir,
+    transition_value = getattr(
+        params.video_transition_mode, "value", params.video_transition_mode
     )
+    if transition_value in (None, VideoTransitionMode.none.value) or len(clip_file_paths) < 2:
+        concat_video_clips_with_ffmpeg(
+            clip_files=clip_file_paths,
+            output_file=combined_path,
+            threads=threads,
+            output_dir=exports_dir,
+        )
+    else:
+        clip_durations = []
+        for clip_path in clip_file_paths:
+            probe_clip = _open_video_clip_quietly(clip_path)
+            clip_durations.append(probe_clip.duration)
+            close_clip(probe_clip)
+        xfade_concat_video_clips_with_ffmpeg(
+            clip_files=clip_file_paths,
+            clip_durations=clip_durations,
+            transition_mode=transition_value,
+            transition_duration=getattr(params, "transition_duration", None) or 0.35,
+            output_file=combined_path,
+            threads=threads,
+            output_dir=exports_dir,
+        )
 
     export_path = os.path.join(exports_dir, f"final_v{export_version}.mp4")
     generate_video(

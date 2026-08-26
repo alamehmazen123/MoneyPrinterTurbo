@@ -1169,6 +1169,7 @@ def generate_final_videos(
             threads=params.n_threads,
             clip_speed=params.video_clip_speed,
             video_cartoon_style=video_cartoon_style,
+            transition_duration=getattr(params, "transition_duration", None) or 0.35,
         )
 
         _progress += 50 / params.video_count / 2
@@ -1340,9 +1341,6 @@ def regenerate_clip(task_id: str, clip_id: str, new_search_term: str) -> bool:
         task_dir = utils.task_dir(task_id)
         aspect = VideoAspect(params.video_aspect)
         video_width, video_height = aspect.to_resolution()
-        transition_value = getattr(
-            params.video_transition_mode, "value", params.video_transition_mode
-        )
         cartoon_style_value = getattr(
             params.video_cartoon_style, "value", params.video_cartoon_style
         )
@@ -1383,7 +1381,6 @@ def regenerate_clip(task_id: str, clip_id: str, new_search_term: str) -> bool:
                 video_width,
                 video_height,
                 1.0,  # replacement clips are not subject to the global clip-speed setting
-                transition_value,
                 target_duration,
                 temp_clip_path,
                 cartoon_style=cartoon_style_value,
@@ -1800,9 +1797,6 @@ def apply_edit_plan(task_id: str, actions: list[dict]) -> bool:
 
         aspect = VideoAspect(params.video_aspect)
         video_width, video_height = aspect.to_resolution()
-        transition_value = getattr(
-            params.video_transition_mode, "value", params.video_transition_mode
-        )
         cartoon_style_value = getattr(
             params.video_cartoon_style, "value", params.video_cartoon_style
         )
@@ -1850,7 +1844,6 @@ def apply_edit_plan(task_id: str, actions: list[dict]) -> bool:
                     video_width,
                     video_height,
                     1.0,  # replacement clips are not subject to the global clip-speed setting
-                    transition_value,
                     target_duration,
                     temp_clip_path,
                     cartoon_style=cartoon_style_value,

@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from moviepy import (
     ImageClip,
@@ -18,7 +18,7 @@ from moviepy import (
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from app.config import config
-from app.models.schema import MaterialInfo
+from app.models.schema import MaterialInfo, VideoTransitionMode
 from app.services import video as vd
 from app.utils import utils
 
@@ -742,6 +742,163 @@ class TestVideoService(unittest.TestCase):
                         )
 
         self.assertNotIn("h264_nvenc", vd._runtime_disabled_video_codecs)
+
+    def test_xfade_concat_builds_one_input_per_clip_and_maps_the_output_label(self):
+        """xfade_concat_video_clips_with_ffmpeg() — video-quality roadmap Phase 1's real
+        crossfade concat. Verifies the constructed ffmpeg command shape (one -i per clip, the
+        filter_complex graph, and -map of the final output label) without a real ffmpeg call."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_files = [
+                os.path.join(temp_dir, "clip-1.mp4"),
+                os.path.join(temp_dir, "clip-2.mp4"),
+                os.path.join(temp_dir, "clip-3.mp4"),
+            ]
+            for clip_file in clip_files:
+                Path(clip_file).write_bytes(b"fake")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+
+            with patch.object(vd.subprocess, "run") as run:
+                run.return_value = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+                vd.xfade_concat_video_clips_with_ffmpeg(
+                    clip_files=clip_files,
+                    clip_durations=[4.0, 6.0, 5.0],
+                    transition_mode="FadeIn",
+                    transition_duration=0.35,
+                    output_file=output_file,
+                    threads=2,
+                    output_dir=temp_dir,
+                    max_duration=14.0,
+                )
+
+            command = run.call_args.args[0]
+            input_indices = [i for i, arg in enumerate(command) if arg == "-i"]
+            self.assertEqual(len(input_indices), 3)
+            for index, clip_file in zip(input_indices, clip_files):
+                self.assertEqual(command[index + 1], clip_file)
+            filter_complex = command[command.index("-filter_complex") + 1]
+            self.assertEqual(filter_complex.count("xfade="), 2)
+            self.assertEqual(command[command.index("-map") + 1], "[vout]")
+            self.assertIn("-t", command)
+            self.assertEqual(command[command.index("-t") + 1], "14.000")
+
+    def test_xfade_concat_falls_back_after_runtime_encoder_failure(self):
+        """Same codec-fallback contract as the hard-cut concat path (see
+        test_concat_video_clips_falls_back_after_runtime_encoder_failure) — a hardware encoder
+        failing must not fail the whole render, and must get disabled for the rest of the
+        process after libx264 confirms it can write the file."""
+        config.app["video_codec"] = "h264_nvenc"
+
+        def fake_run(command, capture_output, text, check):
+            codec = command[command.index("-c:v") + 1]
+            if codec == "h264_nvenc":
+                return types.SimpleNamespace(
+                    returncode=1, stdout="", stderr="nvenc device not available"
+                )
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            clip_files = [
+                os.path.join(temp_dir, "clip-1.mp4"),
+                os.path.join(temp_dir, "clip-2.mp4"),
+            ]
+            for clip_file in clip_files:
+                Path(clip_file).write_bytes(b"fake")
+            output_file = os.path.join(temp_dir, "combined.mp4")
+
+            with patch.object(vd, "_ffmpeg_encoder_exists", return_value=True):
+                with patch.object(vd.subprocess, "run", side_effect=fake_run) as run:
+                    vd.xfade_concat_video_clips_with_ffmpeg(
+                        clip_files=clip_files,
+                        clip_durations=[4.0, 6.0],
+                        transition_mode="FadeIn",
+                        transition_duration=0.35,
+                        output_file=output_file,
+                        threads=2,
+                        output_dir=temp_dir,
+                    )
+
+        used_codecs = [
+            call.args[0][call.args[0].index("-c:v") + 1] for call in run.call_args_list
+        ]
+        self.assertEqual(used_codecs, ["h264_nvenc", "libx264"])
+        self.assertIn("h264_nvenc", vd._runtime_disabled_video_codecs)
+
+    class _FakeAudioClip:
+        duration = 10.0
+
+        def close(self):
+            pass
+
+    def test_combine_videos_uses_hard_cut_concat_when_transition_mode_is_none(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(vd, "AudioFileClip", return_value=self._FakeAudioClip()),
+                patch.object(vd, "_open_video_clip_quietly") as open_clip,
+                patch.object(vd, "close_clip"),
+                patch.object(vd, "_prepare_clip_for_slot") as prepare_slot,
+                patch.object(vd, "concat_video_clips_with_ffmpeg") as hard_cut,
+                patch.object(vd, "xfade_concat_video_clips_with_ffmpeg") as xfade,
+                patch.object(vd, "_generate_clip_thumbnail", return_value=False),
+            ):
+                source_clip = MagicMock()
+                source_clip.duration = 10.0
+                source_clip.size = (1080, 1920)
+                open_clip.return_value = source_clip
+
+                prepared = vd.SubClippedVideoClip(
+                    file_path=os.path.join(temp_dir, "clip-001.mp4"),
+                    duration=10.0,
+                    width=1080,
+                    height=1920,
+                )
+                prepare_slot.return_value = prepared
+
+                vd.combine_videos(
+                    combined_video_path=os.path.join(temp_dir, "combined.mp4"),
+                    video_paths=["material.mp4"],
+                    audio_file=os.path.join(temp_dir, "audio.mp3"),
+                    video_transition_mode=None,
+                )
+
+            hard_cut.assert_called_once()
+            xfade.assert_not_called()
+
+    def test_combine_videos_uses_xfade_concat_when_transition_mode_is_set(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(vd, "AudioFileClip", return_value=self._FakeAudioClip()),
+                patch.object(vd, "_open_video_clip_quietly") as open_clip,
+                patch.object(vd, "close_clip"),
+                patch.object(vd, "_prepare_clip_for_slot") as prepare_slot,
+                patch.object(vd, "concat_video_clips_with_ffmpeg") as hard_cut,
+                patch.object(vd, "xfade_concat_video_clips_with_ffmpeg") as xfade,
+                patch.object(vd, "_generate_clip_thumbnail", return_value=False),
+            ):
+                source_clip = MagicMock()
+                source_clip.duration = 10.0
+                source_clip.size = (1080, 1920)
+                open_clip.return_value = source_clip
+
+                prepared = vd.SubClippedVideoClip(
+                    file_path=os.path.join(temp_dir, "clip-001.mp4"),
+                    duration=10.0,
+                    width=1080,
+                    height=1920,
+                )
+                prepare_slot.return_value = prepared
+
+                vd.combine_videos(
+                    combined_video_path=os.path.join(temp_dir, "combined.mp4"),
+                    video_paths=["material.mp4"],
+                    audio_file=os.path.join(temp_dir, "audio.mp3"),
+                    video_transition_mode=VideoTransitionMode.fade_in,
+                    transition_duration=0.4,
+                )
+
+            xfade.assert_called_once()
+            hard_cut.assert_not_called()
+            self.assertEqual(xfade.call_args.kwargs["transition_mode"], "FadeIn")
+            self.assertEqual(xfade.call_args.kwargs["transition_duration"], 0.4)
 
     def test_open_video_clip_quietly_suppresses_moviepy_stdout(self):
         """
