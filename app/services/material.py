@@ -1,3 +1,5 @@
+import io
+import math
 import os
 import random
 import threading
@@ -6,15 +8,17 @@ from pathlib import Path
 from typing import Any, Callable, List
 from urllib.parse import quote_plus, urlencode, urlsplit, urlunsplit
 
+import numpy as np
 import requests
 from loguru import logger
 from moviepy.video.io.VideoFileClip import VideoFileClip
+from PIL import Image
 
 from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect, VideoConcatMode
 from app.services import cache_manager, material_cache, task_artifacts
 from app.services import canva as canva_service
-from app.services.utils import frame_hash
+from app.services.utils import frame_hash, video_effects
 from app.utils import utils
 
 # Thread-safe counter for API key rotation
@@ -101,6 +105,13 @@ def _material_source_record(item: MaterialInfo, local_path: str) -> dict[str, An
         value = source.get(scene_field)
         if isinstance(value, str) and value.strip():
             record[scene_field] = value.strip()
+
+    # Composite clip_score (roadmap Phase 15) — set by _pop_best_scoring_candidate on
+    # source_info alongside search_term. Absent for the default random-concat-mode path, which
+    # Phase 15 deliberately doesn't touch.
+    clip_score = source.get("clip_score")
+    if isinstance(clip_score, (int, float)):
+        record["clip_score"] = float(clip_score)
 
     creator = _creator_info(source.get("creator"))
     if creator:
@@ -362,6 +373,11 @@ def search_videos_pexels(
                         ),
                         "source_page": _safe_public_url(v.get("url")),
                         "creator": _creator_info(v.get("user")),
+                        # Small preview still image (video-quality roadmap Phase 15) — lets
+                        # candidate-clip scoring sample color/relevance signals without
+                        # downloading the full video. Pexels always includes this field on
+                        # every video search hit.
+                        "preview_image": _safe_public_url(v.get("image")),
                         "rendition": {
                             "id": (
                                 str(video.get("id"))
@@ -1204,6 +1220,175 @@ def _compute_video_representative_hash(video_path: str) -> int | None:
             clip.close()
 
 
+# =============================================================================
+# Composite clip scoring (video-quality roadmap Release 4, Phase 15) — orders candidates
+# within one search term's/scene's own pool by a free+optional-paid composite score instead of
+# raw API order, without changing how many candidates get downloaded. Only used by the two
+# already-deterministic, already-opt-in selection paths below (_download_videos_by_script_order,
+# _download_videos_by_shot_plan); the default random-concat-mode path is untouched since
+# VideoConcatMode.random's whole point is variety across regenerations.
+# =============================================================================
+
+# Only the first N remaining candidates in a group are scored per round, bounding worst-case
+# thumbnail-fetch/TwelveLabs-embedding cost — the rest simply keep their original relative order
+# behind the scored ones rather than never being tried.
+_CLIP_SCORE_CANDIDATE_CAP = 15
+# Soft, continuous version of Phase 8's hard near-duplicate skip (threshold 8/64 bits) — wider
+# on purpose, since this only nudges try-order rather than excluding a candidate outright.
+_SOFT_DUPLICATE_HASH_THRESHOLD = 20
+# Euclidean RGB distance beyond which two clips are treated as having no color continuity at
+# all (continuity score floors at 0 rather than going negative).
+_CONTINUITY_MAX_COLOR_DISTANCE = 150.0
+
+
+def _fetch_preview_image_frame(url: str | None) -> np.ndarray | None:
+    """Downloads a candidate's small preview-thumbnail image and decodes it into an RGB frame
+    array, so clip scoring can sample color/relevance signals without downloading the full
+    video. None on any failure (missing URL, network error, decode error) — a candidate with no
+    usable preview just scores with continuity/duplicate_penalty/semantic_relevance at their
+    neutral defaults (0), never blocks selection."""
+    if not url:
+        return None
+    try:
+        response = requests.get(
+            url, proxies=config.proxy, verify=_get_tls_verify(), timeout=(10, 15)
+        )
+        response.raise_for_status()
+        image = Image.open(io.BytesIO(response.content)).convert("RGB")
+        return np.asarray(image)
+    except Exception as exc:
+        logger.debug(f"failed to fetch preview image: {url}, error: {exc}")
+        return None
+
+
+def _compute_video_representative_signature(
+    video_path: str,
+) -> tuple[int, tuple[float, float, float]] | None:
+    """Perceptual hash + mean color of a downloaded clip's midpoint frame, computed in one
+    VideoFileClip open. This is the "reference point" an already-accepted clip contributes to
+    the *next* candidate's continuity/duplicate_penalty scoring — the real downloaded frame is
+    used here (the download cost is already paid), unlike not-yet-downloaded candidates, which
+    are scored from their cheap preview thumbnail instead. None on any failure, matching
+    _compute_video_representative_hash's own degrade-to-neutral shape."""
+    clip = None
+    try:
+        clip = VideoFileClip(video_path)
+        frame = clip.get_frame(clip.duration / 2)
+        return (
+            frame_hash.compute_frame_hash(frame),
+            video_effects.mean_color_from_frame(frame),
+        )
+    except Exception as exc:
+        logger.debug(
+            f"failed to compute clip-scoring signature: {video_path}, error: {exc}"
+        )
+        return None
+    finally:
+        if clip is not None:
+            clip.close()
+
+
+def _score_semantic_relevance(text: str, frame: np.ndarray) -> float:
+    """The `semantic_relevance` term of the composite clip_score — paid/opt-in via TwelveLabs
+    Marengo, 0.0 whenever scoring is off, unavailable, or the call fails. Isolates the lazy
+    `twelvelabs` import (material.py is imported BY twelvelabs.py for API-key rotation, so a
+    top-level import here would be circular) and the frame-to-JPEG encoding needed to call it."""
+    try:
+        from app.services import twelvelabs
+
+        if not twelvelabs.is_score_clips_enabled():
+            return 0.0
+        encoded = io.BytesIO()
+        Image.fromarray(frame).save(encoded, format="JPEG")
+        relevance = twelvelabs.score_relevance(text, encoded.getvalue())
+        return relevance if relevance is not None else 0.0
+    except Exception as exc:  # noqa: BLE001 - scoring must never block material selection
+        logger.debug(f"clip relevance scoring failed: {exc}")
+        return 0.0
+
+
+def _clip_score_components(
+    item: MaterialInfo,
+    *,
+    relevance_text: str,
+    last_accepted: dict | None,
+) -> float:
+    """Composite `clip_score = semantic_relevance + continuity_with_previous_clip +
+    creator_match - duplicate_penalty` for one not-yet-downloaded candidate, using its preview
+    thumbnail and `last_accepted` (the real signature of whichever clip was most recently
+    accepted onto the timeline — None for the very first pick). Every term degrades to 0 when
+    its inputs are unavailable; this never raises."""
+    source = item.source_info if isinstance(item.source_info, dict) else {}
+
+    creator_match = 0.0
+    if last_accepted is not None:
+        candidate_creator = (source.get("creator") or {}).get("id")
+        previous_creator = last_accepted.get("creator_id")
+        if candidate_creator and previous_creator and candidate_creator == previous_creator:
+            creator_match = 1.0
+
+    semantic_relevance = 0.0
+    continuity = 0.0
+    duplicate_penalty = 0.0
+
+    frame = _fetch_preview_image_frame(source.get("preview_image"))
+    if frame is not None:
+        if relevance_text:
+            semantic_relevance = _score_semantic_relevance(relevance_text, frame)
+
+        if last_accepted is not None:
+            previous_rgb = last_accepted.get("mean_rgb")
+            if previous_rgb is not None:
+                candidate_rgb = video_effects.mean_color_from_frame(frame)
+                color_distance = math.dist(candidate_rgb, previous_rgb)
+                continuity = 1.0 - min(
+                    1.0, color_distance / _CONTINUITY_MAX_COLOR_DISTANCE
+                )
+
+            previous_hash = last_accepted.get("hash")
+            if previous_hash is not None:
+                candidate_hash = frame_hash.compute_frame_hash(frame)
+                distance = frame_hash.hamming_distance(candidate_hash, previous_hash)
+                duplicate_penalty = max(
+                    0.0,
+                    (_SOFT_DUPLICATE_HASH_THRESHOLD - distance)
+                    / _SOFT_DUPLICATE_HASH_THRESHOLD,
+                )
+
+    return semantic_relevance + continuity + creator_match - duplicate_penalty
+
+
+def _pop_best_scoring_candidate(
+    remaining: List[MaterialInfo],
+    *,
+    relevance_text: str,
+    last_accepted: dict | None,
+) -> MaterialInfo | None:
+    """Removes and returns the highest-`clip_score` candidate from `remaining` (mutated in
+    place) — the core of Phase 15's "only reorders within one segment's pool" integration.
+    Scores only the first _CLIP_SCORE_CANDIDATE_CAP items to bound cost; ties keep the earliest
+    (original API order) candidate. Tags the winner's `source_info["clip_score"]` for later
+    persistence via _material_source_record. None when `remaining` is empty."""
+    if not remaining:
+        return None
+
+    scored_window = remaining[:_CLIP_SCORE_CANDIDATE_CAP]
+    best_index = 0
+    best_score = None
+    for index, item in enumerate(scored_window):
+        score = _clip_score_components(
+            item, relevance_text=relevance_text, last_accepted=last_accepted
+        )
+        if best_score is None or score > best_score:
+            best_score = score
+            best_index = index
+
+    item = remaining.pop(best_index)
+    item.source_info = dict(item.source_info) if isinstance(item.source_info, dict) else {}
+    item.source_info["clip_score"] = round(best_score, 3) if best_score is not None else None
+    return item
+
+
 def download_videos(
     task_id: str,
     search_terms: List[str],
@@ -1691,15 +1876,21 @@ def _download_videos_by_script_order(
     video_paths = []
     material_sources: list[dict[str, Any]] = []
     total_duration = 0.0
-    candidate_index = 0
+    # Composite clip scoring (roadmap Phase 15): each round, the candidate popped from a term's
+    # pool is the highest-scoring one given `last_accepted` — the real signature of whichever
+    # clip most recently landed on the timeline, updated after every successful download,
+    # regardless of which term's pool it came from (true final-timeline adjacency).
+    last_accepted: dict | None = None
     while candidate_groups and total_duration <= audio_duration:
         has_candidate = False
         for search_term, term_items in candidate_groups:
-            if candidate_index >= len(term_items):
+            item = _pop_best_scoring_candidate(
+                term_items, relevance_text=search_term, last_accepted=last_accepted
+            )
+            if item is None:
                 continue
 
             has_candidate = True
-            item = term_items[candidate_index]
             try:
                 source_info = (
                     item.source_info if isinstance(item.source_info, dict) else {}
@@ -1725,6 +1916,14 @@ def _download_videos_by_script_order(
                             f"error={type(source_error).__name__}, "
                             f"detail={source_error}"
                         )
+                    signature = _compute_video_representative_signature(saved_video_path)
+                    if signature is not None:
+                        candidate_hash, candidate_rgb = signature
+                        last_accepted = {
+                            "hash": candidate_hash,
+                            "mean_rgb": candidate_rgb,
+                            "creator_id": (source_info.get("creator") or {}).get("id"),
+                        }
                     total_duration += min(max_clip_duration, item.duration)
                     if total_duration > audio_duration:
                         logger.info(
@@ -1740,7 +1939,6 @@ def _download_videos_by_script_order(
 
         if not has_candidate:
             break
-        candidate_index += 1
 
     logger.success(f"downloaded {len(video_paths)} ordered videos")
     _persist_material_sources(task_id, material_sources)
@@ -1813,21 +2011,25 @@ def _download_videos_by_shot_plan(
     video_paths = []
     material_sources: list[dict[str, Any]] = []
     total_duration = 0.0
-    candidate_index = 0
+    # Composite clip scoring (roadmap Phase 15): scored against this scene's own
+    # visual_description (richer than the flat term list) using the real signature of whichever
+    # clip most recently landed on the timeline, regardless of which scene it came from.
+    last_accepted: dict | None = None
     while candidate_groups and total_duration <= audio_duration:
         has_candidate = False
         for scene, matched_term, scene_items in candidate_groups:
-            if candidate_index >= len(scene_items):
+            item = _pop_best_scoring_candidate(
+                scene_items,
+                relevance_text=scene.get("visual_description") or "",
+                last_accepted=last_accepted,
+            )
+            if item is None:
                 continue
 
             has_candidate = True
-            item = scene_items[candidate_index]
             try:
-                # source_info may be shared/cached across searches — copy before mutating, same
-                # discipline _search_videos_with_cache already follows for search_term.
-                item.source_info = (
-                    dict(item.source_info) if isinstance(item.source_info, dict) else {}
-                )
+                # source_info may be shared/cached across searches — _pop_best_scoring_candidate
+                # already copied it before tagging clip_score, so further mutation here is safe.
                 item.source_info["search_term"] = matched_term
                 for scene_field in ("emotion", "visual_description", "transition_hint"):
                     value = scene.get(scene_field)
@@ -1855,6 +2057,14 @@ def _download_videos_by_shot_plan(
                             f"error={type(source_error).__name__}, "
                             f"detail={source_error}"
                         )
+                    signature = _compute_video_representative_signature(saved_video_path)
+                    if signature is not None:
+                        candidate_hash, candidate_rgb = signature
+                        last_accepted = {
+                            "hash": candidate_hash,
+                            "mean_rgb": candidate_rgb,
+                            "creator_id": (item.source_info.get("creator") or {}).get("id"),
+                        }
                     total_duration += min(max_clip_duration, item.duration)
                     if total_duration > audio_duration:
                         logger.info(
@@ -1870,7 +2080,6 @@ def _download_videos_by_shot_plan(
 
         if not has_candidate:
             break
-        candidate_index += 1
 
     logger.success(f"downloaded {len(video_paths)} shot-plan videos")
     _persist_material_sources(task_id, material_sources)

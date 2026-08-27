@@ -268,12 +268,18 @@ COLOR_NORMALIZE_REFERENCE_RGB = (128.0, 128.0, 128.0)
 COLOR_NORMALIZE_MAX_GAIN_DELTA = 0.12
 
 
+def mean_color_from_frame(frame: np.ndarray) -> Tuple[float, float, float]:
+    """Mean R/G/B (0-255) of a single frame array — shared by sample_mean_color (a MoviePy clip's
+    midpoint frame) and material.py's Phase 15 candidate-clip scoring (a downloaded preview
+    thumbnail's frame array), so both operate on the same 2-line calc."""
+    means = frame.reshape(-1, frame.shape[-1])[:, :3].mean(axis=0)
+    return float(means[0]), float(means[1]), float(means[2])
+
+
 def sample_mean_color(clip: Clip) -> Tuple[float, float, float]:
     """Mean R/G/B (0-255) of a representative frame — the clip's midpoint, since the first/last
     frames are more likely to already be under a crossfade or camera-motion edge effect."""
-    frame = clip.get_frame(clip.duration / 2)
-    means = frame.reshape(-1, frame.shape[-1])[:, :3].mean(axis=0)
-    return float(means[0]), float(means[1]), float(means[2])
+    return mean_color_from_frame(clip.get_frame(clip.duration / 2))
 
 
 def compute_color_normalize_gains(

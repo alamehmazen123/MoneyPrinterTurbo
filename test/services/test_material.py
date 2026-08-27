@@ -1,3 +1,4 @@
+import io
 import os
 import random
 import sys
@@ -7,12 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import requests
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from app.config import config
-from app.services import material
+from app.services import material, twelvelabs
 
 
 class TestDeliberateOpeningShot(unittest.TestCase):
@@ -2254,6 +2257,342 @@ class TestFetchCanvaImages(unittest.TestCase):
             )
 
         export.assert_called_once_with("a1", 1920, 1080)
+
+
+class TestClipScoring(unittest.TestCase):
+    """Composite clip_score — video-quality roadmap Release 4, Phase 15."""
+
+    def _item_with(self, *, creator_id=None, preview_image=None):
+        item = material.MaterialInfo(
+            provider="pexels", url="https://v.example/x.mp4", duration=5
+        )
+        source = {}
+        if creator_id:
+            source["creator"] = {"id": creator_id}
+        if preview_image:
+            source["preview_image"] = preview_image
+        item.source_info = source
+        return item
+
+    def _jpeg_response(self, image_array):
+        image = Image.fromarray(image_array.astype("uint8"))
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG")
+        response = SimpleNamespace(content=buf.getvalue())
+        response.raise_for_status = lambda: None
+        return response
+
+    # ---------------- _fetch_preview_image_frame ----------------
+
+    def test_fetch_preview_image_frame_returns_none_for_empty_url(self):
+        self.assertIsNone(material._fetch_preview_image_frame(None))
+        self.assertIsNone(material._fetch_preview_image_frame(""))
+
+    def test_fetch_preview_image_frame_decodes_image(self):
+        image_array = np.full((10, 10, 3), 128, dtype=np.uint8)
+        with patch.object(
+            material.requests, "get", return_value=self._jpeg_response(image_array)
+        ):
+            frame = material._fetch_preview_image_frame("https://example.com/preview.jpg")
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame.shape[-1], 3)
+
+    def test_fetch_preview_image_frame_returns_none_on_network_error(self):
+        with patch.object(
+            material.requests, "get", side_effect=RuntimeError("network down")
+        ):
+            frame = material._fetch_preview_image_frame("https://example.com/preview.jpg")
+        self.assertIsNone(frame)
+
+    # ---------------- _compute_video_representative_signature ----------------
+
+    def test_compute_video_representative_signature_returns_none_on_failure(self):
+        result = material._compute_video_representative_signature("/nonexistent/file.mp4")
+        self.assertIsNone(result)
+
+    # ---------------- _score_semantic_relevance ----------------
+
+    def test_score_semantic_relevance_zero_when_disabled(self):
+        with patch.object(twelvelabs, "is_score_clips_enabled", return_value=False):
+            result = material._score_semantic_relevance(
+                "a mother in a kitchen", np.zeros((4, 4, 3), dtype=np.uint8)
+            )
+        self.assertEqual(result, 0.0)
+
+    def test_score_semantic_relevance_returns_value_when_enabled(self):
+        with (
+            patch.object(twelvelabs, "is_score_clips_enabled", return_value=True),
+            patch.object(twelvelabs, "score_relevance", return_value=0.42),
+        ):
+            result = material._score_semantic_relevance(
+                "a mother in a kitchen", np.zeros((4, 4, 3), dtype=np.uint8)
+            )
+        self.assertEqual(result, 0.42)
+
+    def test_score_semantic_relevance_zero_on_failure(self):
+        with (
+            patch.object(twelvelabs, "is_score_clips_enabled", return_value=True),
+            patch.object(
+                twelvelabs, "score_relevance", side_effect=RuntimeError("boom")
+            ),
+        ):
+            result = material._score_semantic_relevance(
+                "text", np.zeros((4, 4, 3), dtype=np.uint8)
+            )
+        self.assertEqual(result, 0.0)
+
+    # ---------------- _clip_score_components ----------------
+
+    def test_clip_score_zero_when_no_preview_and_no_context(self):
+        item = self._item_with()
+        score = material._clip_score_components(
+            item, relevance_text="", last_accepted=None
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_clip_score_rewards_creator_match_without_preview(self):
+        item = self._item_with(creator_id="creator-1")
+        score = material._clip_score_components(
+            item,
+            relevance_text="",
+            last_accepted={"creator_id": "creator-1", "mean_rgb": None, "hash": None},
+        )
+        self.assertEqual(score, 1.0)
+
+    def test_clip_score_no_reward_for_different_creator(self):
+        item = self._item_with(creator_id="creator-2")
+        score = material._clip_score_components(
+            item,
+            relevance_text="",
+            last_accepted={"creator_id": "creator-1", "mean_rgb": None, "hash": None},
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_clip_score_rewards_color_continuity(self):
+        item = self._item_with(preview_image="https://example.com/p.jpg")
+        frame = np.full((10, 10, 3), 100, dtype=np.uint8)
+        with patch.object(material, "_fetch_preview_image_frame", return_value=frame):
+            score_close = material._clip_score_components(
+                item,
+                relevance_text="",
+                last_accepted={
+                    "creator_id": None, "mean_rgb": (100.0, 100.0, 100.0), "hash": None,
+                },
+            )
+            score_far = material._clip_score_components(
+                item,
+                relevance_text="",
+                last_accepted={
+                    "creator_id": None, "mean_rgb": (255.0, 0.0, 0.0), "hash": None,
+                },
+            )
+        self.assertAlmostEqual(score_close, 1.0)
+        self.assertGreater(score_close, score_far)
+
+    def test_clip_score_penalizes_near_duplicate_hash(self):
+        item = self._item_with(preview_image="https://example.com/p.jpg")
+        frame = np.zeros((10, 10, 3), dtype=np.uint8)
+        with (
+            patch.object(material, "_fetch_preview_image_frame", return_value=frame),
+            patch.object(material.frame_hash, "compute_frame_hash", return_value=0),
+        ):
+            score = material._clip_score_components(
+                item,
+                relevance_text="",
+                last_accepted={"creator_id": None, "mean_rgb": None, "hash": 0},
+            )
+        # Identical hash -> hamming distance 0 -> duplicate_penalty = 20/20 = 1.0.
+        self.assertEqual(score, -1.0)
+
+    # ---------------- _pop_best_scoring_candidate ----------------
+
+    def test_pop_best_scoring_candidate_returns_none_for_empty_list(self):
+        self.assertIsNone(
+            material._pop_best_scoring_candidate(
+                [], relevance_text="", last_accepted=None
+            )
+        )
+
+    def test_pop_best_scoring_candidate_picks_highest_score_and_removes_it(self):
+        low = self._item_with(creator_id="other")
+        high = self._item_with(creator_id="match")
+        remaining = [low, high]
+
+        winner = material._pop_best_scoring_candidate(
+            remaining,
+            relevance_text="",
+            last_accepted={"creator_id": "match", "mean_rgb": None, "hash": None},
+        )
+
+        self.assertIs(winner, high)
+        self.assertEqual(remaining, [low])
+        self.assertEqual(winner.source_info["clip_score"], 1.0)
+
+    def test_pop_best_scoring_candidate_ties_keep_earliest(self):
+        first = self._item_with()
+        second = self._item_with()
+        remaining = [first, second]
+
+        winner = material._pop_best_scoring_candidate(
+            remaining, relevance_text="", last_accepted=None
+        )
+
+        self.assertIs(winner, first)
+        self.assertEqual(remaining, [second])
+
+    # ---------------- end-to-end: round-robin actually uses the score ----------------
+
+    def test_download_videos_by_script_order_prefers_matching_creator_over_api_order(self):
+        """video-quality roadmap Phase 15: once a clip from one term has been accepted, a later
+        round must prefer a same-creator candidate from another term's pool over the next
+        candidate in that pool's raw API order."""
+        term1_items = [
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/nomatch1.mp4", duration=3,
+                source_info={"asset_id": "nomatch1", "creator": {"id": "creator-x"}},
+            ),
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/nomatch2.mp4", duration=3,
+                source_info={"asset_id": "nomatch2", "creator": {"id": "creator-y"}},
+            ),
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/match.mp4", duration=3,
+                source_info={"asset_id": "match", "creator": {"id": "creator-shared"}},
+            ),
+        ]
+        term2_items = [
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/b1.mp4", duration=3,
+                source_info={"asset_id": "b1", "creator": {"id": "creator-shared"}},
+            ),
+        ]
+        search_results = {"term1": term1_items, "term2": term2_items}
+        downloaded_urls = []
+
+        def fake_search(search_term, minimum_duration, video_aspect):
+            return search_results[search_term]
+
+        def fake_save_video(video_url, save_dir=""):
+            downloaded_urls.append(video_url)
+            return f"/tmp/{video_url.rsplit('/', 1)[-1]}"
+
+        signatures = {"/tmp/b1.mp4": (0, (0.0, 0.0, 0.0))}
+
+        with (
+            patch.dict(config.app, {"material_directory": ""}),
+            patch.object(material, "search_videos_pexels", side_effect=fake_search),
+            patch.object(material, "save_video", side_effect=fake_save_video),
+            patch.object(
+                material.material_cache, "load_material_search_cache", return_value=None
+            ),
+            patch.object(material.material_cache, "save_material_search_cache"),
+            patch.object(
+                material,
+                "_compute_video_representative_signature",
+                side_effect=lambda path: signatures.get(path),
+            ),
+        ):
+            material.download_videos(
+                task_id="t-creator-match",
+                search_terms=["term1", "term2"],
+                source="pexels",
+                video_concat_mode="sequential",
+                match_script_order=True,
+                audio_duration=100,
+                max_clip_duration=3,
+            )
+
+        # Round 1: term1 has no context yet, so the tie-break keeps API order -> nomatch1.
+        # term2's only candidate (creator-shared) downloads next and becomes last_accepted.
+        # Round 2: term1's remaining pool is [nomatch2, match] — plain leftover-API-order would
+        # pick nomatch2 next, but creator_match makes "match" (same creator as last_accepted)
+        # score higher, so it's picked instead, ahead of nomatch2.
+        self.assertEqual(
+            downloaded_urls,
+            [
+                "https://v.example/nomatch1.mp4",
+                "https://v.example/b1.mp4",
+                "https://v.example/match.mp4",
+                "https://v.example/nomatch2.mp4",
+            ],
+        )
+
+    def test_download_videos_by_shot_plan_prefers_matching_creator_over_api_order(self):
+        """Same Phase 15 wiring as the script-order test above, exercised through
+        _download_videos_by_shot_plan's separate code path instead."""
+        shot_plan = [
+            {
+                "id": 1,
+                "search_terms": ["scene1"],
+                "visual_description": "a mother in a kitchen",
+            },
+            {"id": 2, "search_terms": ["scene2"], "visual_description": "a doctor"},
+        ]
+        scene1_items = [
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/nomatch1.mp4", duration=3,
+                source_info={"asset_id": "nomatch1", "creator": {"id": "creator-x"}},
+            ),
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/nomatch2.mp4", duration=3,
+                source_info={"asset_id": "nomatch2", "creator": {"id": "creator-y"}},
+            ),
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/match.mp4", duration=3,
+                source_info={"asset_id": "match", "creator": {"id": "creator-shared"}},
+            ),
+        ]
+        scene2_items = [
+            material.MaterialInfo(
+                provider="pexels", url="https://v.example/b1.mp4", duration=3,
+                source_info={"asset_id": "b1", "creator": {"id": "creator-shared"}},
+            ),
+        ]
+        search_results = {"scene1": scene1_items, "scene2": scene2_items}
+        downloaded_urls = []
+
+        def fake_search(search_term, minimum_duration, video_aspect):
+            return search_results[search_term]
+
+        def fake_save_video(video_url, save_dir=""):
+            downloaded_urls.append(video_url)
+            return f"/tmp/{video_url.rsplit('/', 1)[-1]}"
+
+        signatures = {"/tmp/b1.mp4": (0, (0.0, 0.0, 0.0))}
+
+        with (
+            patch.dict(config.app, {"material_directory": ""}),
+            patch.object(material, "search_videos_pexels", side_effect=fake_search),
+            patch.object(material, "save_video", side_effect=fake_save_video),
+            patch.object(
+                material.material_cache, "load_material_search_cache", return_value=None
+            ),
+            patch.object(material.material_cache, "save_material_search_cache"),
+            patch.object(
+                material,
+                "_compute_video_representative_signature",
+                side_effect=lambda path: signatures.get(path),
+            ),
+            patch.object(material.task_artifacts, "patch_script_data", return_value=True),
+        ):
+            material.download_videos(
+                task_id="t-shot-plan-creator-match",
+                search_terms=[],
+                source="pexels",
+                audio_duration=100,
+                max_clip_duration=3,
+                shot_plan=shot_plan,
+            )
+
+        self.assertEqual(
+            downloaded_urls,
+            [
+                "https://v.example/nomatch1.mp4",
+                "https://v.example/b1.mp4",
+                "https://v.example/match.mp4",
+                "https://v.example/nomatch2.mp4",
+            ],
+        )
 
 
 if __name__ == "__main__":

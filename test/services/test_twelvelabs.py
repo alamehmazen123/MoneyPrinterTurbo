@@ -147,6 +147,108 @@ class TestTwelveLabsService(unittest.TestCase):
         self.assertGreaterEqual(client.analyze.call_args.kwargs["max_tokens"], 512)
 
 
+class TestTwelveLabsClipScoring(unittest.TestCase):
+    """embed_image/score_relevance/is_score_clips_enabled — video-quality roadmap Release 4,
+    Phase 15's semantic_relevance signal. Same opt-in-only, never-raises shape as rerank."""
+
+    def setUp(self):
+        self.original_app_config = dict(config.app)
+        twelvelabs._embed_text_cached.cache_clear()
+
+    def tearDown(self):
+        config.app.clear()
+        config.app.update(self.original_app_config)
+        twelvelabs._embed_text_cached.cache_clear()
+
+    def _client_returning(self, text_vectors, image_vector):
+        def fake_create(*, model_name, text=None, image_file=None):
+            resp = MagicMock()
+            if text is not None:
+                seg = MagicMock()
+                seg.float_ = text_vectors[text]
+                resp.text_embedding.segments = [seg]
+            else:
+                seg = MagicMock()
+                seg.float_ = image_vector
+                resp.image_embedding.segments = [seg]
+            return resp
+
+        client = MagicMock()
+        client.embed.create.side_effect = fake_create
+        return client
+
+    def test_is_score_clips_enabled_requires_both_key_and_flag(self):
+        config.app.pop("twelvelabs_api_keys", None)
+        config.app["twelvelabs_score_clips"] = True
+        self.assertFalse(twelvelabs.is_score_clips_enabled())
+
+        config.app["twelvelabs_api_keys"] = ["tlk_test"]
+        config.app["twelvelabs_score_clips"] = False
+        self.assertFalse(twelvelabs.is_score_clips_enabled())
+
+        config.app["twelvelabs_score_clips"] = True
+        self.assertTrue(twelvelabs.is_score_clips_enabled())
+
+    def test_embed_image_disabled_returns_none(self):
+        config.app.pop("twelvelabs_api_keys", None)
+        with patch.object(twelvelabs, "_client") as client:
+            result = twelvelabs.embed_image(b"fake-jpeg-bytes")
+        self.assertIsNone(result)
+        client.assert_not_called()
+
+    def test_embed_image_returns_vector(self):
+        config.app["twelvelabs_api_keys"] = ["tlk_test"]
+        client = self._client_returning({}, [0.1, 0.2, 0.3])
+        with patch.object(twelvelabs, "_client", return_value=client):
+            result = twelvelabs.embed_image(b"fake-jpeg-bytes")
+        self.assertEqual(result, [0.1, 0.2, 0.3])
+
+    def test_embed_image_returns_none_on_failure(self):
+        config.app["twelvelabs_api_keys"] = ["tlk_test"]
+        client = MagicMock()
+        client.embed.create.side_effect = RuntimeError("api down")
+        with patch.object(twelvelabs, "_client", return_value=client):
+            result = twelvelabs.embed_image(b"fake-jpeg-bytes")
+        self.assertIsNone(result)
+
+    def test_score_relevance_none_when_disabled(self):
+        config.app["twelvelabs_api_keys"] = ["tlk_test"]
+        config.app["twelvelabs_score_clips"] = False
+        with patch.object(twelvelabs, "_client") as client:
+            result = twelvelabs.score_relevance("a mother in a kitchen", b"jpeg")
+        self.assertIsNone(result)
+        client.assert_not_called()
+
+    def test_score_relevance_returns_cosine_similarity(self):
+        config.app["twelvelabs_api_keys"] = ["tlk_test"]
+        config.app["twelvelabs_score_clips"] = True
+        client = self._client_returning(
+            {"a mother in a kitchen": [1.0, 0.0]}, [1.0, 0.0]
+        )
+        with patch.object(twelvelabs, "_client", return_value=client):
+            result = twelvelabs.score_relevance("a mother in a kitchen", b"jpeg")
+        self.assertAlmostEqual(result, 1.0)
+
+    def test_score_relevance_none_when_image_embedding_fails(self):
+        config.app["twelvelabs_api_keys"] = ["tlk_test"]
+        config.app["twelvelabs_score_clips"] = True
+
+        def fake_create(*, model_name, text=None, image_file=None):
+            if text is not None:
+                seg = MagicMock()
+                seg.float_ = [1.0, 0.0]
+                resp = MagicMock()
+                resp.text_embedding.segments = [seg]
+                return resp
+            raise RuntimeError("image embedding failed")
+
+        client = MagicMock()
+        client.embed.create.side_effect = fake_create
+        with patch.object(twelvelabs, "_client", return_value=client):
+            result = twelvelabs.score_relevance("a mother in a kitchen", b"jpeg")
+        self.assertIsNone(result)
+
+
 @unittest.skipUnless(
     RUN_INTEGRATION_TESTS and os.getenv("TWELVELABS_API_KEY"),
     "live test: set MPT_RUN_INTEGRATION_TESTS=1 and TWELVELABS_API_KEY to run "

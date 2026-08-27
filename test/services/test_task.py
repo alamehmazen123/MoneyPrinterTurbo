@@ -2406,7 +2406,8 @@ class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
     """_enrich_clip_records_with_material_sources joins combine_videos()'s clip_records against
     material_sources by basename. Phase 14 extends this join to carry emotion/visual_description/
     transition_hint (set only when material._download_videos_by_shot_plan produced the clip)
-    through to the Edit feature's project.json, so the clip picker can show them."""
+    through to the Edit feature's project.json, so the clip picker can show them. Phase 15
+    extends it again to also carry clip_score."""
 
     def setUp(self):
         self.task_id = f"enrich-clip-test-{self._testMethodName}"
@@ -2427,6 +2428,7 @@ class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
                     "emotion": "hopeful",
                     "visual_description": "a doctor reviewing a chart",
                     "transition_hint": "dissolve",
+                    "clip_score": 1.732,
                 },
             ],
             "params": VideoParams(video_subject="test").model_dump(mode="json"),
@@ -2440,6 +2442,7 @@ class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
         self.assertEqual(result[0]["emotion"], "hopeful")
         self.assertEqual(result[0]["visual_description"], "a doctor reviewing a chart")
         self.assertEqual(result[0]["transition_hint"], "dissolve")
+        self.assertEqual(result[0]["clip_score"], 1.732)
 
     def test_shot_plan_fields_are_none_when_absent(self):
         task_artifacts.write_script_data(self.task_id, {
@@ -2460,6 +2463,7 @@ class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
         self.assertIsNone(result[0]["emotion"])
         self.assertIsNone(result[0]["visual_description"])
         self.assertIsNone(result[0]["transition_hint"])
+        self.assertIsNone(result[0]["clip_score"])
 
     def test_shot_plan_fields_are_none_when_source_unmatched(self):
         task_artifacts.write_script_data(self.task_id, {
@@ -2478,6 +2482,7 @@ class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
         self.assertIsNone(result[0]["emotion"])
         self.assertIsNone(result[0]["visual_description"])
         self.assertIsNone(result[0]["transition_hint"])
+        self.assertIsNone(result[0]["clip_score"])
 
 
 class TestRegenerateClip(unittest.TestCase):

@@ -7,7 +7,11 @@ use of the stock/B-roll footage it downloads:
   * Marengo (multimodal embeddings, 512-dim) — used to *semantically reorder*
     the LLM-generated search terms against the video subject, so that when the
     timeline budget runs out the most on-topic footage is the footage that made
-    it in (instead of whatever the LLM happened to list first).
+    it in (instead of whatever the LLM happened to list first). Also used
+    (video-quality roadmap Release 4, Phase 15) to score individual candidate
+    *clips* — via their small preview thumbnail, not the full video — against a
+    scene's visual description, as one term of material.py's composite
+    clip_score.
 
   * Pegasus (video understanding) — used to QA / describe a generated clip from
     a public URL, e.g. to sanity-check that a downloaded clip actually matches
@@ -23,6 +27,7 @@ The integration is fully opt-in and non-breaking:
 Config (config.toml, [app] section):
     twelvelabs_api_keys = ["tlk_xxx"]   # required to enable
     twelvelabs_rerank_terms = true      # opt-in: reorder search terms by relevance
+    twelvelabs_score_clips = true       # opt-in: score candidate clips (roadmap Phase 15)
     twelvelabs_marengo_model = "marengo3.0"   # optional override
     twelvelabs_pegasus_model = "pegasus1.5"   # optional override
 
@@ -92,6 +97,59 @@ def _embed_text_cached(text: str, model: str) -> List[float]:
     resp = client.embed.create(model_name=model, text=text)
     # SDK aliases the raw JSON 'float' vector key to `float_`.
     return list(resp.text_embedding.segments[0].float_)
+
+
+def is_score_clips_enabled() -> bool:
+    """True only when TwelveLabs is configured AND the paid clip-scoring opt-in
+    (video-quality roadmap Release 4, Phase 15) is explicitly turned on — same shape as
+    rerank_terms_by_subject's own opt-in check."""
+    return is_enabled() and bool(config.app.get("twelvelabs_score_clips"))
+
+
+def embed_image(image_bytes: bytes, model: Optional[str] = None) -> Optional[List[float]]:
+    """
+    Return a Marengo image embedding for raw image bytes (a small candidate-clip preview
+    thumbnail, not a full video — see material.py's Phase 15 scoring), or None on failure /
+    when disabled.
+
+    Not cached like embed_text: every candidate thumbnail is unique, so there's nothing to
+    memoize across calls.
+    """
+    if not is_enabled() or not image_bytes:
+        return None
+    model = model or config.app.get("twelvelabs_marengo_model", DEFAULT_MARENGO_MODEL)
+    try:
+        import io
+
+        client = _client()
+        resp = client.embed.create(
+            model_name=model, image_file=io.BytesIO(image_bytes)
+        )
+        return list(resp.image_embedding.segments[0].float_)
+    except Exception as e:  # noqa: BLE001 - never break material selection on TL errors
+        logger.warning(f"TwelveLabs embed_image failed, skipping relevance score: {e}")
+        return None
+
+
+def score_relevance(
+    text: str, image_bytes: bytes, model: Optional[str] = None
+) -> Optional[float]:
+    """
+    Cosine similarity between a text embedding of `text` (a scene's visual_description or the
+    video subject) and an image embedding of `image_bytes` (a candidate clip's preview
+    thumbnail) — the `semantic_relevance` term of Phase 15's composite clip_score. None when
+    scoring is disabled or either embedding call fails; callers treat None as "no signal"
+    (contributes 0 to the composite score), never as an error.
+    """
+    if not is_score_clips_enabled():
+        return None
+    text_vec = embed_text(text, model)
+    if text_vec is None:
+        return None
+    image_vec = embed_image(image_bytes, model)
+    if image_vec is None:
+        return None
+    return _cosine(text_vec, image_vec)
 
 
 def rerank_terms_by_subject(

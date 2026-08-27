@@ -60,6 +60,7 @@ from app.services import logo as logo_service
 from app.services import sonilo as sonilo_service
 from app.services import state as sm
 from app.services import task as tm
+from app.services import twelvelabs as twelvelabs_service
 from app.services import version_checker
 from app.services.project_manager import ProjectManager
 from app.utils.logging_utils import configure_terminal_logger
@@ -497,6 +498,12 @@ def _initialize_session_state():
         ),
         "match_materials_to_script": bool(
             config.app.get("match_materials_to_script", False)
+        ),
+        "twelvelabs_rerank_terms": bool(
+            config.app.get("twelvelabs_rerank_terms", False)
+        ),
+        "twelvelabs_score_clips": bool(
+            config.app.get("twelvelabs_score_clips", False)
         ),
         "custom_bgm_file_input": _saved_ui_text("custom_bgm_file"),
         "sonilo_bgm_prompt_input": _saved_ui_text(
@@ -1951,6 +1958,10 @@ def _render_edit_clip_picker_section(task_id, clips):
                 st.caption(shot_plan_details)
             if clip.get("transition_hint"):
                 st.caption(f"{tr('Transition')}: {clip['transition_hint']}")
+            # Composite clip_score (roadmap Phase 15) — only present when this clip was picked
+            # via the score-aware round-robin (match_materials_to_script or use_shot_plan).
+            if clip.get("clip_score") is not None:
+                st.caption(f"{tr('Relevance Score')}: {clip['clip_score']:.2f}")
         with cols[2]:
             new_term = st.text_input(
                 tr("New Search Term"),
@@ -3360,6 +3371,41 @@ def _render_settings_dialog():
                 key="wavespeed_api_keys_input",
             )
             _save_material_api_keys("wavespeed_api_keys", wavespeed_api_key)
+
+            # TwelveLabs (video-quality roadmap Release 4, Phase 15): optional, opt-in semantic
+            # material intelligence. Previously config-file-only (twelvelabs_api_keys /
+            # twelvelabs_rerank_terms) — this is its first WebUI surface, so both the
+            # pre-existing rerank toggle and the new clip-scoring toggle are exposed together
+            # rather than adding just one checkbox with no surrounding context.
+            st.caption(tr("TwelveLabs Optional Section"))
+            twelvelabs_api_key = _get_material_api_keys("twelvelabs_api_keys")
+            twelvelabs_api_key = st.text_input(
+                tr("TwelveLabs API Key"),
+                value=twelvelabs_api_key,
+                type="password",
+                key="twelvelabs_api_keys_input",
+            )
+            _save_material_api_keys("twelvelabs_api_keys", twelvelabs_api_key)
+            if twelvelabs_service.is_enabled():
+                st.caption(tr("TwelveLabs Connected"))
+
+            params_twelvelabs_rerank_terms = st.checkbox(
+                tr("TwelveLabs Rerank Search Terms"),
+                help=tr("TwelveLabs Rerank Search Terms Help"),
+                key="twelvelabs_rerank_terms",
+            )
+            _set_runtime_config(
+                "app", "twelvelabs_rerank_terms", params_twelvelabs_rerank_terms
+            )
+
+            params_twelvelabs_score_clips = st.checkbox(
+                tr("TwelveLabs Score Candidate Clips"),
+                help=tr("TwelveLabs Score Candidate Clips Help"),
+                key="twelvelabs_score_clips",
+            )
+            _set_runtime_config(
+                "app", "twelvelabs_score_clips", params_twelvelabs_score_clips
+            )
 
     _save_runtime_config()
 

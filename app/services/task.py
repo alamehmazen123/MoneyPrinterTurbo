@@ -1041,6 +1041,9 @@ def _enrich_clip_records_with_material_sources(task_id, clip_records):
             clip["emotion"] = source.get("emotion")
             clip["visual_description"] = source.get("visual_description")
             clip["transition_hint"] = source.get("transition_hint")
+            # Composite clip_score (roadmap Phase 15) — only present when the clip was picked
+            # via the score-aware round-robin (match_materials_to_script or use_shot_plan).
+            clip["clip_score"] = source.get("clip_score")
         else:
             clip.setdefault("search_term", None)
             clip.setdefault("provider", None)
@@ -1048,6 +1051,7 @@ def _enrich_clip_records_with_material_sources(task_id, clip_records):
             clip.setdefault("emotion", None)
             clip.setdefault("visual_description", None)
             clip.setdefault("transition_hint", None)
+            clip.setdefault("clip_score", None)
         # Internal-only field, not part of project.json's schema — drop it now that the join
         # that needed it is done.
         clip.pop("source_file_path", None)
