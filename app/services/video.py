@@ -41,6 +41,7 @@ from app.models.schema import (
 )
 from app.services import bgm as bgm_service
 from app.services import logo as logo_service
+from app.services import render_cache
 from app.services.utils import ffmpeg_filters, video_effects
 from app.utils import file_security, utils
 
@@ -945,6 +946,11 @@ def combine_videos(
     color_grade_enabled: bool = True,
     quality_preset: str = ffmpeg_filters.QUALITY_PRESET_BALANCED,
 ) -> Tuple[str, List[dict]]:
+    # Throttled auto-cleanup (roadmap Phase 17): mirrors material.download_videos's own
+    # maybe_auto_clean_video_cache call — every render attempts this, but the cache directory
+    # only actually gets scanned once per hour.
+    render_cache.maybe_auto_clean_render_cache()
+
     audio_clip = AudioFileClip(audio_file)
     try:
         # 这里只需要读取旁白音频时长来决定素材视频拼接长度；后续不会再使用
@@ -1052,18 +1058,63 @@ def combine_videos(
         )
 
         clip_file = os.path.join(clips_dir, f"clip-{i+1:03d}.mp4")
-        prepared = _prepare_clip_for_slot(
-            subclipped_item,
-            video_width,
-            video_height,
-            normalized_clip_speed,
-            clip_hold_ceiling,
-            clip_file,
+
+        # Render cache (roadmap Phase 17): everything _prepare_clip_for_slot bakes in (resize,
+        # per-clip color, motion, cartoon style) is deterministic given these inputs, so an
+        # unchanged segment (e.g. only the narration/script changed between renders) is a cache
+        # hit — a file copy — instead of a full ffmpeg encode. Crossfade is applied later, once
+        # across the whole sequence at the concat step, so it's not part of this key.
+        cache_key = render_cache.compute_cache_key(
+            source_file_path=subclipped_item.source_file_path,
+            start_time=subclipped_item.start_time,
+            end_time=subclipped_item.end_time,
+            video_width=video_width,
+            video_height=video_height,
+            normalized_clip_speed=normalized_clip_speed,
+            max_clip_duration=clip_hold_ceiling,
             cartoon_style=cartoon_style_value,
             motion_enabled=motion_enabled,
             color_grade_enabled=color_grade_enabled,
             quality_preset=quality_preset_value,
         )
+        prepared = None
+        cached = render_cache.get_cached_clip(cache_key)
+        if cached is not None:
+            try:
+                shutil.copy2(cached.file_path, clip_file)
+                prepared = SubClippedVideoClip(
+                    file_path=clip_file,
+                    duration=cached.duration,
+                    width=cached.width,
+                    height=cached.height,
+                    source_file_path=subclipped_item.source_file_path,
+                )
+                logger.debug(f"render cache hit for clip {i+1}")
+            except Exception as exc:
+                logger.debug(f"failed to reuse cached render, rendering fresh: {exc}")
+                prepared = None
+
+        if prepared is None:
+            prepared = _prepare_clip_for_slot(
+                subclipped_item,
+                video_width,
+                video_height,
+                normalized_clip_speed,
+                clip_hold_ceiling,
+                clip_file,
+                cartoon_style=cartoon_style_value,
+                motion_enabled=motion_enabled,
+                color_grade_enabled=color_grade_enabled,
+                quality_preset=quality_preset_value,
+            )
+            if prepared is not None:
+                render_cache.store_cached_clip(
+                    cache_key,
+                    rendered_path=prepared.file_path,
+                    duration=prepared.duration,
+                    width=prepared.width,
+                    height=prepared.height,
+                )
         if prepared is None:
             continue
         processed_clips.append(prepared)

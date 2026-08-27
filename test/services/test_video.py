@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from app.config import config
 from app.models.schema import MaterialInfo, VideoTransitionMode
+from app.services import render_cache
 from app.services import video as vd
 from app.utils import utils
 
@@ -1053,6 +1054,104 @@ class TestVideoService(unittest.TestCase):
             self.assertEqual(xfade.call_args.kwargs["transition_mode"], "FadeIn")
             self.assertEqual(xfade.call_args.kwargs["transition_duration"], 0.4)
 
+    class _ShortFakeAudioClip:
+        """3s audio (vs. the shared _FakeAudioClip's 10s) so, combined with sequential concat
+        mode, exactly one subclipped item is produced — keeping these two render-cache wiring
+        tests' call-count assertions simple and unambiguous."""
+
+        duration = 3.0
+
+        def close(self):
+            pass
+
+    def test_combine_videos_stores_a_render_cache_entry_on_a_miss(self):
+        """video-quality roadmap Phase 17: a cache miss still renders normally, and the
+        resulting clip is stored in the render cache for next time."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(vd, "AudioFileClip", return_value=self._ShortFakeAudioClip()),
+                patch.object(vd, "_open_video_clip_quietly") as open_clip,
+                patch.object(vd, "close_clip"),
+                patch.object(vd, "_prepare_clip_for_slot") as prepare_slot,
+                patch.object(vd, "concat_video_clips_with_ffmpeg"),
+                patch.object(vd, "_generate_clip_thumbnail", return_value=False),
+                patch.object(
+                    vd.render_cache, "get_cached_clip", return_value=None
+                ) as get_cached,
+                patch.object(vd.render_cache, "store_cached_clip") as store_cached,
+            ):
+                source_clip = MagicMock()
+                source_clip.duration = 10.0
+                source_clip.size = (1080, 1920)
+                open_clip.return_value = source_clip
+
+                clip_file = os.path.join(temp_dir, "clip-001.mp4")
+                prepared = vd.SubClippedVideoClip(
+                    file_path=clip_file, duration=10.0, width=1080, height=1920,
+                )
+                prepare_slot.return_value = prepared
+
+                vd.combine_videos(
+                    combined_video_path=os.path.join(temp_dir, "combined.mp4"),
+                    video_paths=["material.mp4"],
+                    audio_file=os.path.join(temp_dir, "audio.mp3"),
+                    video_concat_mode=vd.VideoConcatMode.sequential,
+                    video_transition_mode=None,
+                )
+
+            get_cached.assert_called_once()
+            prepare_slot.assert_called_once()
+            store_cached.assert_called_once()
+            self.assertEqual(store_cached.call_args.kwargs["rendered_path"], clip_file)
+            self.assertEqual(store_cached.call_args.kwargs["duration"], 10.0)
+
+    def test_combine_videos_reuses_a_render_cache_hit_without_re_rendering(self):
+        """video-quality roadmap Phase 17: a cache hit copies the cached file into the clip
+        slot and skips _prepare_clip_for_slot (the expensive ffmpeg encode) entirely."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cached_file = os.path.join(temp_dir, "cached-clip.mp4")
+            with open(cached_file, "wb") as f:
+                f.write(b"cached clip bytes")
+
+            with (
+                patch.object(vd, "AudioFileClip", return_value=self._ShortFakeAudioClip()),
+                patch.object(vd, "_open_video_clip_quietly") as open_clip,
+                patch.object(vd, "close_clip"),
+                patch.object(vd, "_prepare_clip_for_slot") as prepare_slot,
+                patch.object(vd, "concat_video_clips_with_ffmpeg"),
+                patch.object(vd, "_generate_clip_thumbnail", return_value=False),
+                patch.object(
+                    vd.render_cache,
+                    "get_cached_clip",
+                    return_value=vd.render_cache.CachedClip(
+                        file_path=cached_file, duration=7.5, width=1080, height=1920,
+                    ),
+                ),
+                patch.object(vd.render_cache, "store_cached_clip") as store_cached,
+            ):
+                source_clip = MagicMock()
+                source_clip.duration = 10.0
+                source_clip.size = (1080, 1920)
+                open_clip.return_value = source_clip
+
+                clip_file = os.path.join(temp_dir, "clips", "clip-001.mp4")
+
+                _, clip_records = vd.combine_videos(
+                    combined_video_path=os.path.join(temp_dir, "combined.mp4"),
+                    video_paths=["material.mp4"],
+                    audio_file=os.path.join(temp_dir, "audio.mp3"),
+                    video_concat_mode=vd.VideoConcatMode.sequential,
+                    video_transition_mode=None,
+                )
+
+            prepare_slot.assert_not_called()
+            store_cached.assert_not_called()
+            self.assertEqual(len(clip_records), 1)
+            self.assertEqual(clip_records[0]["duration"], 7.5)
+            self.assertTrue(os.path.isfile(clip_file))
+            with open(clip_file, "rb") as f:
+                self.assertEqual(f.read(), b"cached clip bytes")
+
     def test_open_video_clip_quietly_suppresses_moviepy_stdout(self):
         """
         MoviePy 2.1.x 的 FFMPEG_VideoReader 会直接向 stdout 打印 metadata
@@ -2081,6 +2180,109 @@ class TestPrepareClipForSlotQualityPreset(unittest.TestCase):
             )
         self.assertEqual(writer.call_args.kwargs["preset"], "medium")
         self.assertEqual(writer.call_args.kwargs["ffmpeg_params"], ["-crf", "23"])
+
+
+class TestRenderCacheEndToEnd(unittest.TestCase):
+    """video-quality roadmap Release 4, Phase 17 — a real round trip: _prepare_clip_for_slot
+    genuinely encodes a source clip once, render_cache stores it, and a second lookup with the
+    same inputs returns a byte-identical file without encoding again. Real ffmpeg throughout
+    (no mocked writer), matching TestPrepareClipForSlotQualityPreset/TestDuckBgmClip's
+    convention for functions whose whole job is producing real media."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        ffmpeg = utils.get_ffmpeg_binary()
+        self.src = os.path.join(self.tmp_dir, "src.mp4")
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=2", self.src],
+            check=True, capture_output=True,
+        )
+        self.item = vd.SubClippedVideoClip(
+            file_path=self.src, start_time=0, end_time=2,
+            width=320, height=240, source_file_path=self.src,
+        )
+        self.cache_dir = os.path.join(self.tmp_dir, "cache_render")
+        self.storage_patch = patch.object(
+            render_cache.utils, "storage_dir", return_value=self.cache_dir
+        )
+        self.storage_patch.start()
+
+    def tearDown(self):
+        self.storage_patch.stop()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _cache_key(self):
+        return render_cache.compute_cache_key(
+            source_file_path=self.item.source_file_path,
+            start_time=self.item.start_time,
+            end_time=self.item.end_time,
+            video_width=320,
+            video_height=240,
+            normalized_clip_speed=1.0,
+            max_clip_duration=5,
+            cartoon_style=None,
+            motion_enabled=False,
+            color_grade_enabled=False,
+            quality_preset="Balanced",
+        )
+
+    def test_cache_miss_then_hit_returns_byte_identical_render(self):
+        cache_key = self._cache_key()
+        self.assertIsNone(render_cache.get_cached_clip(cache_key))
+
+        first_out = os.path.join(self.tmp_dir, "first.mp4")
+        prepared = vd._prepare_clip_for_slot(
+            self.item, 320, 240, 1.0, 5, first_out,
+            motion_enabled=False, color_grade_enabled=False,
+        )
+        self.assertIsNotNone(prepared)
+        render_cache.store_cached_clip(
+            cache_key,
+            rendered_path=prepared.file_path,
+            duration=prepared.duration,
+            width=prepared.width,
+            height=prepared.height,
+        )
+
+        cached = render_cache.get_cached_clip(cache_key)
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached.duration, prepared.duration)
+        with open(first_out, "rb") as f:
+            original_bytes = f.read()
+        with open(cached.file_path, "rb") as f:
+            cached_bytes = f.read()
+        self.assertEqual(original_bytes, cached_bytes)
+        self.assertGreater(len(cached_bytes), 0)
+
+    def test_different_motion_setting_is_a_cache_miss(self):
+        """Sanity check on the key composition itself — flipping a real processing input must
+        not collide with the original key."""
+        original_key = self._cache_key()
+        first_out = os.path.join(self.tmp_dir, "first.mp4")
+        prepared = vd._prepare_clip_for_slot(
+            self.item, 320, 240, 1.0, 5, first_out,
+            motion_enabled=False, color_grade_enabled=False,
+        )
+        render_cache.store_cached_clip(
+            original_key, rendered_path=prepared.file_path,
+            duration=prepared.duration, width=prepared.width, height=prepared.height,
+        )
+
+        motion_key = render_cache.compute_cache_key(
+            source_file_path=self.item.source_file_path,
+            start_time=self.item.start_time,
+            end_time=self.item.end_time,
+            video_width=320,
+            video_height=240,
+            normalized_clip_speed=1.0,
+            max_clip_duration=5,
+            cartoon_style=None,
+            motion_enabled=True,
+            color_grade_enabled=False,
+            quality_preset="Balanced",
+        )
+        self.assertNotEqual(original_key, motion_key)
+        self.assertIsNone(render_cache.get_cached_clip(motion_key))
 
 
 class TestDuckBgmClip(unittest.TestCase):
