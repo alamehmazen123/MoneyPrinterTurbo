@@ -192,6 +192,11 @@ class VideoParams(BaseModel):
     # default — replaces the flat generate_terms() search-term list with a scene-by-scene plan
     # (see llm.generate_shot_plan). Off means today's material-selection behavior is unchanged.
     use_shot_plan: bool = False
+    # Guided quality critic (video-quality roadmap Release 4, Phase 16): opt-in and off by
+    # default — one extra LLM call after generation reviews the render's structured metadata and
+    # returns critique + suggested fixes (see llm.generate_quality_critique). Off means no extra
+    # cost is added to a render, matching today's behavior.
+    enable_quality_critique: bool = False
 
 
 class SubtitleRequest(BaseModel):

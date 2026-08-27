@@ -213,6 +213,9 @@ def test_completed_task_renders_subject_named_video_download(
         # stubbed out here the same way _render_generation_logs is, since this test is only
         # about the download-filename behavior.
         "_render_edit_panel": lambda _task_id: None,
+        # AI Quality Review section (roadmap Phase 16) is likewise a sibling feature with its
+        # own dedicated tests — stubbed out for the same reason as _render_edit_panel above.
+        "_render_quality_critique_section": lambda _task_id, _task: None,
     }
     module = ast.fix_missing_locations(ast.Module(body=selected_nodes, type_ignores=[]))
     exec(compile(module, str(WEBUI_MAIN), "exec"), namespace)

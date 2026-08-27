@@ -1191,8 +1191,13 @@ def _deliver_generated_video(video_path: str, dest_name: str) -> None:
 
 
 def generate_final_videos(
-    task_id, params, downloaded_videos, audio_file, subtitle_path, audio_duration
+    task_id, params, downloaded_videos, audio_file, subtitle_path, audio_duration,
+    quality_stats: dict | None = None,
 ):
+    """`quality_stats` (optional out-param, same shape as material.download_videos's own) is
+    filled in-place with the FIRST video's per-render signals (e.g. achieved_lufs) — the Edit
+    feature only models one editable video per task (see _initialize_edit_project below), so the
+    guided quality critic (roadmap Phase 16) only ever reviews that same first video."""
     final_video_paths = []
     combined_video_paths = []
     warnings = []
@@ -1281,6 +1286,8 @@ def generate_final_videos(
             bgm_file_override=bgm_file_override,
             quality_stats=video_quality_stats,
         )
+        if index == 1 and quality_stats is not None:
+            quality_stats.update(video_quality_stats)
         # Render Quality Report (roadmap Phase 10): informational only — surfaces a number the
         # mastering pass already computes rather than adding a new analysis engine. Only fires
         # when achieved loudness misses LOUDNORM_TARGET_I by enough to suggest the mastering
@@ -1362,6 +1369,51 @@ def _initialize_edit_project(
         )
     except Exception as exc:
         logger.warning(f"failed to initialize edit project for task {task_id}: {exc}")
+
+
+def _run_quality_critique(
+    task_id: str,
+    params,
+    shot_plan: list[dict] | None,
+    quality_stats: dict | None,
+) -> dict | None:
+    """Guided quality critic (video-quality roadmap Release 4, Phase 16) — opt-in and off by
+    default. Reviews the first video's project.json (the same one _initialize_edit_project just
+    wrote) and returns {"summary", "issues", "suggested_actions"} for the results page, or None
+    when disabled, there's nothing to review, or anything fails. Best-effort: a render that has
+    already succeeded must never be marked failed over this extra, optional review pass — same
+    non-fatal-diagnostic-data philosophy as _enrich_clip_records_with_material_sources."""
+    if not getattr(params, "enable_quality_critique", False):
+        return None
+    try:
+        pm = ProjectManager(task_id)
+        if not pm.exists():
+            return None
+        project = pm.load()
+        clips = project.get("clips") or []
+        if not clips:
+            return None
+        subtitle_path = pm.get_subtitle_path()
+        cues = voice.read_subtitle_cues(subtitle_path) if subtitle_path else []
+
+        critique = llm.generate_quality_critique(
+            shot_plan=shot_plan,
+            quality_stats=quality_stats,
+            clips=clips,
+            subtitle_cues=cues,
+        )
+        if not critique:
+            return None
+        # Suggested actions come from the LLM the same way interpret_edit_request's do — must be
+        # validated against the actual project before ever being shown or applied, since a
+        # hallucinated clip_id/cue_index would otherwise reach the WebUI's action-preview UI.
+        critique["suggested_actions"] = llm.validate_edit_plan(
+            clips, cues, critique.get("suggested_actions") or []
+        )
+        return critique
+    except Exception as exc:
+        logger.warning(f"quality critique failed, skipping: task_id={task_id}, error={exc}")
+        return None
 
 
 def _load_params_for_task(task_id: str) -> VideoParams | None:
@@ -2588,6 +2640,7 @@ def _run_pipeline(
         params.video_concat_mode = VideoConcatMode(params.video_concat_mode)
 
     # 6. Generate final videos
+    video_quality_stats: dict = {}
     final_video_paths, combined_video_paths, generation_warnings = (
         generate_final_videos(
             task_id,
@@ -2596,6 +2649,7 @@ def _run_pipeline(
             audio_file,
             subtitle_path,
             audio_duration,
+            quality_stats=video_quality_stats,
         )
     )
 
@@ -2620,6 +2674,14 @@ def _run_pipeline(
 
     logger.success(
         f"task {task_id} finished, generated {len(final_video_paths)} videos."
+    )
+
+    # Guided quality critic (roadmap Phase 16): opt-in, off by default. Reviews the shot plan +
+    # this render's own quality signals (Phase 10's material-level duplicates_filtered merged
+    # with this video's achieved_lufs) against the first video's just-written project.json.
+    combined_quality_stats = {**material_quality_stats, **video_quality_stats}
+    quality_critique = _run_quality_critique(
+        task_id, params, shot_plan, combined_quality_stats
     )
 
     # 7. 先完成视频生成任务，再按需提交跨平台发布。第三方上传可能耗时
@@ -2652,6 +2714,7 @@ def _run_pipeline(
         "cross_post_error": None,
         "cross_post_owner": _cross_post_process_owner if should_cross_post else None,
         "warnings": generation_warnings or None,
+        "quality_critique": quality_critique,
     }
     sm.state.update_task(
         task_id, state=const.TASK_STATE_COMPLETE, progress=100, **kwargs

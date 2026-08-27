@@ -1216,6 +1216,177 @@ def validate_edit_plan(
 
 
 # =============================================================================
+# Guided quality critic (video-quality roadmap Release 4, Phase 16) — one more LLM call after a
+# render completes, reviewing the structured metadata already on hand (shot plan, Render Quality
+# Report stats, per-clip scores) and returning plain-language critique plus suggested fixes
+# shaped as the SAME action schema interpret_edit_request() already produces. Deliberately reuses
+# that contract rather than inventing a new one, so validate_edit_plan()/apply_edit_plan() need no
+# changes to consume it — no new "agent", no autonomous regeneration, human stays in the loop.
+# =============================================================================
+
+
+def _build_quality_critique_prompt(
+    shot_plan: list[dict] | None,
+    quality_stats: dict | None,
+    clips: List[dict],
+    subtitle_cues: List[dict] | None,
+) -> str:
+    shot_plan_block = "(no shot plan was used for this video)"
+    if shot_plan:
+        shot_plan_block = "\n".join(
+            f"- scene {scene.get('id')} ({scene.get('emotion') or 'no emotion set'}): "
+            f"{scene.get('visual_description') or '(no visual description)'}"
+            for scene in shot_plan
+        )
+
+    quality_stats_block = "(no render quality signals available)"
+    if quality_stats:
+        lines = []
+        if "duplicates_filtered" in quality_stats:
+            lines.append(
+                f"- near-duplicate clips filtered during selection: "
+                f"{quality_stats['duplicates_filtered']}"
+            )
+        if "achieved_lufs" in quality_stats:
+            lines.append(
+                f"- achieved final loudness: {quality_stats['achieved_lufs']:.1f} LUFS"
+            )
+        if lines:
+            quality_stats_block = "\n".join(lines)
+
+    clips_block = (
+        "\n".join(
+            f"- clip_id={c.get('id')!r}, search_term={c.get('search_term')!r}"
+            + (f", relevance_score={c['clip_score']:.2f}" if c.get("clip_score") is not None else "")
+            + f", timerange={c.get('timeline_start', 0):.1f}s-{c.get('timeline_end', 0):.1f}s"
+            for c in clips
+        )
+        or "(no clips)"
+    )
+    cues_block = (
+        "\n".join(
+            f"- cue_index={cue.get('index')}, text={cue.get('text')!r}"
+            for cue in (subtitle_cues or [])
+        )
+        or "(no subtitle cues)"
+    )
+
+    return f"""
+# Role: Video Quality Critic
+
+## Goal
+Review this video's production metadata below and give the creator honest, specific feedback —
+what's a genuine weakness worth fixing, framed as the SAME structured edit actions the Edit
+feature already understands. Do not invent generic praise or vague criticism; if there is
+nothing specific worth flagging, say so plainly and suggest no actions.
+
+## Available fix actions (only propose one when you have a concrete, specific reason)
+- {{"action": "replace_clip", "clip_id": "<one of the clip_id values below>", "new_search_term": "<English stock-footage search term>"}}
+- {{"action": "edit_subtitle", "cue_index": <one of the cue_index values below>, "new_text": "<corrected text>"}}
+
+## Constraints
+1. Only reference clip_id/cue_index values that are actually listed below — never invent one.
+2. Respond ONLY with a single valid minified JSON object: {{"summary": "<one or two sentences>",
+   "issues": ["<specific issue>", ...], "suggested_actions": [<action objects, if any>]}}.
+   No markdown, no code fences, no commentary outside the JSON object.
+
+## Shot plan
+{shot_plan_block}
+
+## Render quality signals
+{quality_stats_block}
+
+## Current clips (in final timeline order)
+{clips_block}
+
+## Current subtitle cues
+{cues_block}
+
+Return the JSON object now.
+""".strip()
+
+
+def _parse_quality_critique(response: str) -> dict:
+    try:
+        data = json.loads(_strip_code_fence(response))
+    except Exception:
+        match = re.search(r"\{.*\}", response or "", re.DOTALL)
+        if not match:
+            raise ValueError("quality critique response is not a JSON object")
+        data = json.loads(match.group())
+
+    if not isinstance(data, dict):
+        raise ValueError("quality critique response is not a JSON object")
+
+    summary = str(data.get("summary", "")).strip()
+    issues = [
+        str(issue).strip()
+        for issue in (data.get("issues") or [])
+        if isinstance(issue, (str, int, float)) and str(issue).strip()
+    ]
+    raw_actions = data.get("suggested_actions") or []
+    suggested_actions = [
+        action
+        for action in raw_actions
+        if isinstance(action, dict) and action.get("action") in _EDIT_ACTION_TYPES
+    ]
+
+    if not summary and not issues:
+        raise ValueError("quality critique response had no usable content")
+
+    return {
+        "summary": summary,
+        "issues": issues,
+        "suggested_actions": suggested_actions,
+    }
+
+
+def generate_quality_critique(
+    shot_plan: list[dict] | None,
+    quality_stats: dict | None,
+    clips: List[dict],
+    subtitle_cues: List[dict] | None = None,
+    app_config=None,
+) -> dict:
+    """
+    Reviews a completed render's structured metadata and returns plain-language critique plus
+    suggested fixes (video-quality roadmap Release 4, Phase 16). Returns {} on any failure —
+    never raises, matching this module's established graceful-degradation philosophy. Callers
+    MUST run validate_edit_plan() on the returned "suggested_actions" before showing or applying
+    them — this function only asks the model to stay within the given clip_id/cue_index values,
+    it does not itself guarantee it, exactly like interpret_edit_request().
+    """
+    if not clips:
+        return {}
+
+    prompt = _build_quality_critique_prompt(shot_plan, quality_stats, clips, subtitle_cues)
+    logger.info("generating quality critique")
+
+    response = ""
+    for attempt in range(_max_retries):
+        try:
+            response = (
+                _generate_response(prompt)
+                if app_config is None
+                else _generate_response(prompt, app_config=app_config)
+            )
+            if isinstance(response, str) and response.startswith("Error: "):
+                logger.error(f"failed to generate quality critique: {response}")
+                break
+            critique = _parse_quality_critique(response)
+            logger.success(f"completed: \n{critique}")
+            return critique
+        except Exception as e:
+            logger.warning(f"failed to parse quality critique: {str(e)}")
+
+        if attempt < _max_retries - 1:
+            logger.warning(f"failed to generate quality critique, trying again... {attempt + 1}")
+
+    logger.warning("falling back to no quality critique")
+    return {}
+
+
+# =============================================================================
 # Social publishing metadata
 #
 # 根据视频主题和脚本生成发布到短视频平台时常用的 title、caption 和 hashtags。

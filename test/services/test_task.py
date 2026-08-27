@@ -810,6 +810,49 @@ class TestTaskService(unittest.TestCase):
         )
         self.assertEqual(get_materials.call_args.kwargs["shot_plan"], scenes)
 
+    def test_run_pipeline_wires_quality_critique_into_final_state(self):
+        """Phase 16 wiring: after generate_final_videos, the pipeline calls
+        _run_quality_critique with the shot plan and the merged material+video quality stats,
+        and stores its result on the completed task."""
+        params = VideoParams(video_subject="Coffee", enable_quality_critique=True)
+        state = MemoryState()
+        critique = {"summary": "Nice.", "issues": [], "suggested_actions": []}
+
+        def fake_generate_final_videos(
+            task_id, params, downloaded_videos, audio_file, subtitle_path,
+            audio_duration, quality_stats=None,
+        ):
+            if quality_stats is not None:
+                quality_stats["achieved_lufs"] = -13.5
+            return (["final.mp4"], ["combined.mp4"], [])
+
+        with (
+            patch.object(tm, "generate_script", return_value="generated script"),
+            patch.object(tm, "generate_terms", return_value=["coffee"]),
+            patch.object(tm, "save_script_data"),
+            patch.object(
+                tm, "generate_audio", return_value=("audio.mp3", 5, object())
+            ),
+            patch.object(tm, "generate_subtitle", return_value="subtitle.srt"),
+            patch.object(tm, "get_video_materials", return_value=["clip.mp4"]),
+            patch.object(
+                tm, "generate_final_videos", side_effect=fake_generate_final_videos
+            ),
+            patch.object(
+                tm, "_run_quality_critique", return_value=critique
+            ) as run_critique,
+            patch.object(tm.sm, "state", state),
+        ):
+            result = tm.start("quality-critique-wiring-task", params)
+
+        run_critique.assert_called_once()
+        call_args = run_critique.call_args.args
+        self.assertEqual(call_args[0], "quality-critique-wiring-task")
+        self.assertEqual(call_args[1], params)
+        self.assertEqual(call_args[2], [])  # shot_plan: use_shot_plan defaults to False
+        self.assertEqual(call_args[3].get("achieved_lufs"), -13.5)
+        self.assertEqual(result.get("quality_critique"), critique)
+
     def test_start_stops_before_materials_when_term_provider_fails(self):
         """
         关键词 Provider 失败后，任务必须立即结束，不能继续生成音频或下载素材。
@@ -2483,6 +2526,113 @@ class TestEnrichClipRecordsWithMaterialSources(unittest.TestCase):
         self.assertIsNone(result[0]["visual_description"])
         self.assertIsNone(result[0]["transition_hint"])
         self.assertIsNone(result[0]["clip_score"])
+
+
+class TestRunQualityCritique(unittest.TestCase):
+    """_run_quality_critique() — video-quality roadmap Release 4, Phase 16's guided quality
+    critic. Uses a REAL ProjectManager against a real temp task directory, mocking only
+    llm.generate_quality_critique (the expensive/network collaborator)."""
+
+    def setUp(self):
+        self.task_id = f"critique-test-{self._testMethodName}"
+        self.task_dir = utils.task_dir(self.task_id)
+        self.pm = ProjectManager(self.task_id)
+
+    def tearDown(self):
+        shutil.rmtree(self.task_dir, ignore_errors=True)
+
+    def _init_real_project(self):
+        os.makedirs(os.path.join(self.task_dir, "audio"), exist_ok=True)
+        os.makedirs(os.path.join(self.task_dir, "clips"), exist_ok=True)
+        for name in ("audio/original.mp3", "audio/working.mp3", "clips/clip-001.mp4",
+                     "final-1.mp4"):
+            full_path = os.path.join(self.task_dir, name)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            Path(full_path).write_bytes(b"fake")
+
+        self.pm.initialize(
+            audio_original="audio/original.mp3",
+            audio_working="audio/working.mp3",
+            audio_duration=10.0,
+            subtitle_path="",
+            clips=[
+                {"id": "clip-a", "file": "clips/clip-001.mp4", "search_term": "doctor",
+                 "provider": "pexels", "duration": 10.0,
+                 "timeline_start": 0.0, "timeline_end": 10.0},
+            ],
+            export_path="final-1.mp4",
+        )
+
+    def test_returns_none_when_disabled(self):
+        self._init_real_project()
+        params = VideoParams(video_subject="test", enable_quality_critique=False)
+
+        with patch.object(tm.llm, "generate_quality_critique") as generate:
+            result = tm._run_quality_critique(self.task_id, params, None, {})
+
+        self.assertIsNone(result)
+        generate.assert_not_called()
+
+    def test_returns_none_when_no_project_exists(self):
+        params = VideoParams(video_subject="test", enable_quality_critique=True)
+
+        with patch.object(tm.llm, "generate_quality_critique") as generate:
+            result = tm._run_quality_critique(
+                "nonexistent-critique-task", params, None, {}
+            )
+
+        self.assertIsNone(result)
+        generate.assert_not_called()
+
+    def test_returns_validated_critique_on_success(self):
+        self._init_real_project()
+        params = VideoParams(video_subject="test", enable_quality_critique=True)
+        shot_plan = [{"id": 1, "emotion": "concern", "visual_description": "x"}]
+        quality_stats = {"duplicates_filtered": 1}
+        raw_critique = {
+            "summary": "Good pacing.",
+            "issues": ["Clip 1 is a little generic."],
+            "suggested_actions": [
+                {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "surgeon"},
+                # Hallucinated clip_id — validate_edit_plan must drop this one.
+                {"action": "replace_clip", "clip_id": "clip-z", "new_search_term": "nurse"},
+            ],
+        }
+
+        with patch.object(
+            tm.llm, "generate_quality_critique", return_value=raw_critique
+        ) as generate:
+            result = tm._run_quality_critique(
+                self.task_id, params, shot_plan, quality_stats
+            )
+
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.kwargs["shot_plan"], shot_plan)
+        self.assertEqual(generate.call_args.kwargs["quality_stats"], quality_stats)
+        self.assertEqual(generate.call_args.kwargs["clips"][0]["id"], "clip-a")
+        self.assertEqual(result["summary"], "Good pacing.")
+        self.assertEqual(len(result["suggested_actions"]), 1)
+        self.assertEqual(result["suggested_actions"][0]["clip_id"], "clip-a")
+
+    def test_returns_none_when_critique_is_empty(self):
+        self._init_real_project()
+        params = VideoParams(video_subject="test", enable_quality_critique=True)
+
+        with patch.object(tm.llm, "generate_quality_critique", return_value={}):
+            result = tm._run_quality_critique(self.task_id, params, None, {})
+
+        self.assertIsNone(result)
+
+    def test_returns_none_when_generation_raises(self):
+        self._init_real_project()
+        params = VideoParams(video_subject="test", enable_quality_critique=True)
+
+        with patch.object(
+            tm.llm, "generate_quality_critique", side_effect=RuntimeError("boom")
+        ):
+            result = tm._run_quality_critique(self.task_id, params, None, {})
+
+        self.assertIsNone(result)
 
 
 class TestRegenerateClip(unittest.TestCase):

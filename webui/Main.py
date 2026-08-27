@@ -1811,6 +1811,7 @@ def _render_generation_task_snapshot(task_id, task):
             f"video_files={video_files}, error={exc}"
         )
 
+    _render_quality_critique_section(task_id, task)
     _render_edit_panel(task_id)
     _render_generation_logs(task_id)
     if st.session_state.get("handled_generation_task_id") != task_id:
@@ -2073,6 +2074,63 @@ def _describe_edit_history_entry(operation, detail):
         edited = len(detail.get("edited_subtitles") or [])
         return tr("History Batch Edit").format(replaced=replaced, edited=edited)
     return str(operation)
+
+
+def _render_quality_critique_section(task_id, task):
+    """AI Quality Review results section (video-quality roadmap Release 4, Phase 16) — only
+    rendered when the guided quality critic ran (params.enable_quality_critique was on and it
+    produced something). Suggested actions were already validated server-side
+    (task._run_quality_critique -> llm.validate_edit_plan) before being stored on the task, so
+    they're safe to preview and apply here without re-validating. Mirrors
+    _render_edit_free_text_section's action-preview UI so both features read the same way."""
+    critique = task.get("quality_critique")
+    if not critique:
+        return
+
+    with st.expander(tr("AI Quality Review"), expanded=True):
+        summary = critique.get("summary")
+        if summary:
+            st.write(summary)
+        for issue in critique.get("issues") or []:
+            st.write(f"- {issue}")
+
+        plan = critique.get("suggested_actions") or []
+        if not plan:
+            return
+
+        pm = ProjectManager(task_id)
+        try:
+            clips = pm.load().get("clips", []) if pm.exists() else []
+        except Exception:
+            clips = []
+        clip_by_id = {c["id"]: c for c in clips}
+
+        st.caption(tr("Planned Changes"))
+        for action in plan:
+            if action.get("action") == "replace_clip":
+                clip = clip_by_id.get(action.get("clip_id"), {})
+                st.write(
+                    "- "
+                    + tr("Replace Clip Change").format(
+                        from_term=clip.get("search_term") or "?",
+                        to_term=action.get("new_search_term") or "?",
+                    )
+                )
+            elif action.get("action") == "edit_subtitle":
+                st.write(
+                    "- "
+                    + tr("Edit Subtitle Change").format(
+                        cue_index=action.get("cue_index", 0) + 1,
+                        new_text=action.get("new_text") or "",
+                    )
+                )
+
+        if st.button(
+            tr("Apply Suggested Fixes"),
+            key=f"apply_quality_critique_button_{task_id}",
+            type="primary",
+        ):
+            _submit_edit_and_track(task_id, tm.apply_edit_plan, plan)
 
 
 def _render_edit_panel(task_id):
@@ -4524,6 +4582,22 @@ def _render_video_settings(panel, params):
             )
             _set_runtime_config(
                 "ui", "video_color_grade_enabled", params.video_color_grade_enabled
+            )
+
+            # 引导式质量点评（视频质量路线图 Release 4，Phase 16）：可选，默认关闭。渲染
+            # 完成后额外调用一次 LLM，复用 Edit 功能已有的 interpret_edit_request 输出
+            # 契约给出结构化修改建议，人工在结果页确认后才会真正应用，不会自动重渲染。
+            st.session_state.setdefault(
+                "enable_quality_critique_checkbox",
+                _saved_ui_bool("enable_quality_critique", False),
+            )
+            params.enable_quality_critique = st.checkbox(
+                tr("AI Quality Review After Generation"),
+                help=tr("AI Quality Review After Generation Help"),
+                key="enable_quality_critique_checkbox",
+            )
+            _set_runtime_config(
+                "ui", "enable_quality_critique", params.enable_quality_critique
             )
 
             # 卡通风格滤镜

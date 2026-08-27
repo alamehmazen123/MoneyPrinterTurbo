@@ -2158,5 +2158,146 @@ class TestInterpretEditRequest(unittest.TestCase):
         self.assertIn("clip-a", captured_prompt["value"])
 
 
+class TestQualityCritique(unittest.TestCase):
+    """generate_quality_critique() — video-quality roadmap Phase 16's guided quality critic.
+    Reuses interpret_edit_request's exact action schema/contract, so most of this mirrors
+    TestInterpretEditRequest's shape."""
+
+    def setUp(self):
+        self.clips = [
+            {"id": "clip-a", "search_term": "doctor", "clip_score": 1.2,
+             "timeline_start": 0.0, "timeline_end": 3.0},
+        ]
+        self.cues = [{"index": 0, "text": "hello", "start": 0.0, "end": 3.0}]
+        self.shot_plan = [
+            {"id": 1, "emotion": "concern", "visual_description": "a worried mother"},
+        ]
+        self.quality_stats = {"duplicates_filtered": 2, "achieved_lufs": -13.2}
+
+    def test_empty_clips_returns_empty_dict_without_calling_llm(self):
+        with patch.object(llm, "_generate_response") as generate:
+            result = llm.generate_quality_critique(self.shot_plan, self.quality_stats, [])
+        generate.assert_not_called()
+        self.assertEqual(result, {})
+
+    def test_parses_valid_json_object_response(self):
+        payload = json.dumps(
+            {
+                "summary": "Solid pacing overall.",
+                "issues": ["Clip 1 doesn't match the narration's urgency."],
+                "suggested_actions": [
+                    {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "urgent doctor"}
+                ],
+            }
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips, self.cues
+            )
+
+        self.assertEqual(result["summary"], "Solid pacing overall.")
+        self.assertEqual(len(result["issues"]), 1)
+        self.assertEqual(result["suggested_actions"][0]["clip_id"], "clip-a")
+
+    def test_strips_code_fence_from_response(self):
+        payload = "```json\n" + json.dumps(
+            {"summary": "Fine.", "issues": [], "suggested_actions": []}
+        ) + "\n```"
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips
+            )
+        self.assertEqual(result["summary"], "Fine.")
+
+    def test_drops_unrecognized_action_types(self):
+        payload = json.dumps(
+            {
+                "summary": "Fine.",
+                "issues": ["something"],
+                "suggested_actions": [
+                    {"action": "replace_clip", "clip_id": "clip-a", "new_search_term": "x"},
+                    {"action": "delete_clip", "clip_id": "clip-a"},
+                ],
+            }
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips
+            )
+        self.assertEqual(len(result["suggested_actions"]), 1)
+        self.assertEqual(result["suggested_actions"][0]["action"], "replace_clip")
+
+    def test_returns_empty_dict_on_provider_error(self):
+        with patch.object(
+            llm, "_generate_response", return_value="Error: provider unavailable"
+        ):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips
+            )
+        self.assertEqual(result, {})
+
+    def test_returns_empty_dict_when_response_is_not_a_json_object(self):
+        with patch.object(
+            llm, "_generate_response", return_value=json.dumps(["not", "an", "object"])
+        ):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips
+            )
+        self.assertEqual(result, {})
+
+    def test_returns_empty_dict_when_summary_and_issues_both_empty(self):
+        payload = json.dumps({"summary": "", "issues": [], "suggested_actions": []})
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips
+            )
+        self.assertEqual(result, {})
+
+    def test_salvages_json_object_embedded_in_prose_after_parse_failure(self):
+        payload = (
+            "Here is my review: "
+            + json.dumps({"summary": "Fine.", "issues": [], "suggested_actions": []})
+            + " Hope that helps."
+        )
+        with patch.object(llm, "_generate_response", return_value=payload):
+            result = llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips
+            )
+        self.assertEqual(result["summary"], "Fine.")
+
+    def test_prompt_includes_shot_plan_quality_stats_and_clip_scores(self):
+        captured_prompt = {}
+
+        def fake_generate_response(prompt, **kwargs):
+            captured_prompt["value"] = prompt
+            return json.dumps({"summary": "x", "issues": [], "suggested_actions": []})
+
+        with patch.object(llm, "_generate_response", side_effect=fake_generate_response):
+            llm.generate_quality_critique(
+                self.shot_plan, self.quality_stats, self.clips, self.cues
+            )
+
+        prompt = captured_prompt["value"]
+        self.assertIn("a worried mother", prompt)
+        self.assertIn("near-duplicate clips filtered during selection: 2", prompt)
+        self.assertIn("achieved final loudness: -13.2 LUFS", prompt)
+        self.assertIn("clip-a", prompt)
+        self.assertIn("relevance_score=1.20", prompt)
+
+    def test_prompt_handles_missing_shot_plan_and_quality_stats(self):
+        captured_prompt = {}
+
+        def fake_generate_response(prompt, **kwargs):
+            captured_prompt["value"] = prompt
+            return json.dumps({"summary": "x", "issues": [], "suggested_actions": []})
+
+        with patch.object(llm, "_generate_response", side_effect=fake_generate_response):
+            llm.generate_quality_critique(None, None, self.clips)
+
+        prompt = captured_prompt["value"]
+        self.assertIn("no shot plan was used", prompt)
+        self.assertIn("no render quality signals", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()
