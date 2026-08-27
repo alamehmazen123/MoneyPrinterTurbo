@@ -159,3 +159,163 @@ These cost real time to debug once — don't re-discover them:
 ## House rule: where finished videos go
 
 Every newly generated video — Canva export or local ffmpeg build — goes into `storage/generated_videos/`, not a session-scoped scratch/temp folder. That folder doesn't persist, and "where's the video" becomes unanswerable later.
+
+---
+
+## MoneyPrinterTurbo's own automated pipeline — video-quality roadmap (shipped 2026-08-24 → 2026-08-27)
+
+> **This section is about the app's own code**, not the manual Canva-MCP runbook above — same
+> boundary as the note at the very top of this file. It's here because Path B above is a
+> by-hand version of exactly what this roadmap automates (crossfades, color grading, audio
+> mastering, footage-selection quality): anyone comparing "what would I do manually" against
+> "what does the app now do on its own" should read this. The original design discussion lived
+> in a Claude Code plan file (`kind-munching-pelican.md`, a local planning artifact, **not
+> checked into this git repo**) — this section is the self-contained, complete record for any
+> agent that only has this repo checked out. Every phase below is shipped, tested, and
+> committed; check `git log --oneline` for the exact commit per phase.
+
+### Why this exists
+
+The ask was for MoneyPrinterTurbo's generated videos (the app's own stock-footage pipeline —
+Pexels/Pixabay/Coverr/Canva/local, **not** this file's manual runbook) to look like top-tier
+"faceless" YouTube/TikTok/Instagram content: smooth transitions, visual consistency, well-mixed
+audio, and — after later review rounds — deliberate footage *selection*, not just rendering
+polish. A direct code audit at the start found: hard-cut concat (no real crossfades), letterboxed
+"contain" scaling instead of frame-filling "cover" scaling, no color-consistency pass, no audio
+mastering, and no clip-selection intelligence beyond a flat keyword search.
+
+### Release 1 — Core rendering quality
+
+- **Phase 1 — Real crossfades.** `app/services/video.py`'s `combine_videos()` used to bake a
+  fade/slide/zoom into *each clip independently* against a black background
+  (`_prepare_clip_for_slot`), then hard-concat with ffmpeg's `concat` demuxer — no actual pixel
+  blending between adjacent clips. Replaced with a single `filter_complex` chain: clips keep
+  their final on-screen look with *no* transition baked in, and `xfade_concat_video_clips_with_ffmpeg()`
+  chains real `xfade` transitions between each consecutive pair at the concat step instead.
+  `ffmpeg_filters.pick_boundary_transitions()` maps `VideoTransitionMode` onto real xfade types
+  with an anti-repetition rule (never the same transition as the immediately preceding boundary).
+  New `VideoParams.transition_duration` (default ~0.35s).
+- **Phase 2 — Fill the frame.** `_prepare_clip_for_slot`'s resize step changed from "contain +
+  pad" (black bars) to "cover + center-crop" (`_cover_resize_dimensions`) — the same fix later
+  applied to Canva image exports too (see the "Gotcha — Canva image exports render letterboxed"
+  note above; both problems were the same root cause, contain-scaling instead of cover-scaling).
+- **Phase 5 — Audio mastering.** Two-pass `loudnorm` (EBU R128) targeting ~-14 LUFS, BGM ducking
+  under narration via the existing TTS/subtitle timing, and a safety limiter so mastering never
+  clips. Lives in `video.generate_video()`.
+- **Phase 6/11 — Quality presets.** Rather than exposing transition duration/motion/color-grade
+  strength/encode CRF as separate raw toggles, bundled into three named presets — **Fast**
+  (shorter/no crossfades, motion off, no color pass, fast encode), **Balanced** (default),
+  **Professional** (everything on, slower encode). `VideoQualityPreset` enum; sets individual
+  `VideoParams` fields as defaults, power users can still override them.
+
+### Release 2 — Motion, color, per-clip visual polish
+
+- **Phase 3 — Cinematic camera motion.** Applying zoom/pan to *every* clip is itself a giveaway
+  "AI video" tell. `video_effects.pick_camera_motion()` picks per-clip from a weighted set
+  (~40% static, ~40% slow zoom 2-5%, ~20% slow pan) — extends the existing image-only Ken Burns
+  zoom (`preprocess_video`) to real video clips.
+- **Phase 4 — Per-clip color normalization + shared grade.** Two-step: (1) per-clip
+  `video_effects.sample_mean_color`/`compute_color_normalize_gains`/`apply_color_normalize`
+  nudges each clip's own mean RGB toward a common reference (gentle, ±12% max gain, so a clip's
+  own character survives) before motion/style are applied; (2) a shared subtle
+  contrast/saturation/gamma grade + uniform film-grain layer applied once across the whole
+  assembled video at the concat step (`ffmpeg_filters.build_shared_grade_filter`) — the same
+  restrained technique this file's own manual Path B pipeline already used by hand (see the
+  `eq=contrast=1.08:saturation=1.12` filter in step 4 above), now automatic.
+
+### Release 3 — Selection polish and visibility
+
+- **Phase 7 — Pacing variation.** `ffmpeg_filters.pick_clip_hold_duration()` randomizes each
+  clip's hold length within ~±30% of the configured average instead of a metronomic fixed
+  duration.
+- **Phase 8 — Near-duplicate clip detection.** `app/services/utils/frame_hash.py` implements a
+  difference hash (dHash, 8x8, 64-bit) per candidate clip's midpoint frame; a candidate too
+  close (Hamming distance ≤8/64) to one already accepted for this video is skipped in
+  `material.py`'s default selection loop.
+- **Phase 9 — Deliberate opening shot.** `material._reorder_with_deliberate_opening_shot()`
+  pins the first candidate matching the first (most salient) search term to slot 0 instead of
+  leaving it to the same shuffle as every other slot.
+- **Phase 10 — Render Quality Report.** Reuses the existing `task["warnings"]` mechanism.
+  Shipped scoped to two signals: `high_duplicate_rate` (≥3 near-duplicates filtered, Phase 8's
+  counter) and `loudness_off_target` (>2 LUFS from the Phase 5 target) — both cheap to surface
+  from numbers already computed. Shown as WebUI warnings on the results page.
+- **Phase 12 — Quick preview render.** `video.generate_preview_video()` trims narration to
+  ~10s and runs the first few clips through the *real* full pipeline (crossfade/motion/color/
+  audio-mix, all of Release 1-2). Backend + `stop_at="preview"` pipeline stage shipped; not
+  wired to a WebUI button (the generation-result display's active-task tracking is built around
+  a full render's shape, not a single preview path — reachable today via
+  `tm.start(task_id, params, stop_at="preview")` directly).
+
+### Release 4 — Clip intelligence (the deeper quality layer: does the app pick *good* footage?)
+
+A pasted third-party ("DeepSeek-V4-Pro Director") multi-agent proposal was reviewed against this
+codebase and largely found to already be scoped or not achievable (e.g. a "CANVA Production
+Engine" doing subtitles/transitions/export inside Canva — not realistic, since Canva's Connect
+API's design-creation only accepts image assets and folder listing never returns video items,
+exactly as documented earlier in this file). The one genuinely new idea (a review/critique pass)
+became Phase 16 below. **Every phase in this release has a real WebUI settings control and a
+results/Edit-panel display** — nothing here is a backend-only flag.
+
+- **Phase 13 — Project DNA.** `llm.generate_project_dna(video_subject, video_script_prompt,
+  language)` — an optional structured creative brief (genre, emotional_tone, target_audience,
+  visual_style, narration_direction) that renders into `build_script_prompt()` alongside the
+  existing "Additional User Requirements" text. New "Project DNA" expander in the WebUI next to
+  Advanced Script Settings, with a "Generate with AI" button. `VideoParams.project_dna: dict`.
+- **Phase 14 — Structured shot plan.** `llm.generate_shot_plan(video_subject, video_script,
+  project_dna, target_seconds)` replaces the flat `generate_terms()` keyword list, for videos
+  that opt in, with one scene-level plan: `[{id, start, end, emotion, visual_description,
+  search_terms: [...], transition_hint}]` — **this is the closest thing to script.md's own
+  Continuity Bible / shot-by-shot Main Script concept that the app has ever actually
+  implemented**, though it's generated automatically (one LLM call) rather than following
+  script.md's Clarification-Protocol-driven manual spec, and stays much lighter (no camera
+  movement, dialogue, or on-screen-text fields — just enough to drive material search).
+  `material._download_videos_by_shot_plan()` searches per-scene instead of per-flat-term. Opt-in,
+  off by default (`VideoParams.use_shot_plan`) — WebUI checkbox "Use AI Shot Planning (Beta)"
+  next to "Match Materials to Script Order"; when used, the Edit panel's clip picker shows each
+  clip's emotion/visual description/transition hint.
+- **Phase 15 — Continuity & relevance scoring.** A composite `clip_score = semantic_relevance +
+  continuity_with_previous_clip + creator_match - duplicate_penalty` reorders candidates *within*
+  one search term's/scene's own pool (never changes which pool a candidate belongs to). Uses each
+  candidate's small preview thumbnail, not the full video, so scoring costs no extra bandwidth
+  over plain search. `semantic_relevance` is paid/opt-in via TwelveLabs Marengo (new
+  `twelvelabs.embed_image`/`score_relevance`) — first real WebUI surface for TwelveLabs
+  (`twelvelabs_api_keys` was config-file-only before this), a new "TwelveLabs (Optional)" section
+  in Settings → Material APIs with both a "Rerank Search Terms" and "Score Candidate Clips"
+  toggle. The three free signals (continuity via color-distance, creator match, a soft duplicate
+  penalty reusing Phase 8's hash distance) apply unconditionally once inside
+  `match_materials_to_script`/`use_shot_plan` mode. Each clip's score shows in the Edit panel.
+- **Phase 16 — Guided quality critic.** After a render completes, one more opt-in LLM call
+  (`llm.generate_quality_critique`) reviews the shot plan + Phase 10's quality stats + Phase 15's
+  clip scores and returns `{"summary", "issues", "suggested_actions"}` — `suggested_actions` use
+  the *exact same* action schema `interpret_edit_request()` (the free-text Edit feature) already
+  produces, validated through the same `validate_edit_plan()` before ever being shown. No new
+  "agent," no autonomous regeneration — human-in-the-loop, same as every other edit. Off by
+  default (`VideoParams.enable_quality_critique`); WebUI checkbox "AI Quality Review After
+  Generation" + a results-page "AI Quality Review" expander with an "Apply Suggested Fixes"
+  button wired to the same `apply_edit_plan` the free-text edit box uses.
+- **Phase 17 — Render caching.** New `app/services/render_cache.py`, mirroring
+  `cache_manager.py`'s existing throttled auto-cleanup pattern for `storage/cache_videos/`
+  (downloads). Caches the *pre-crossfade* per-clip render (`_prepare_clip_for_slot`'s output —
+  resize/color/motion/cartoon style; crossfade itself is a whole-sequence, concat-step-only
+  operation since Phase 1, never per-clip, so it's correctly excluded from the cache key) in
+  `storage/cache_render/`, keyed on source-clip identity (path + size + mtime) plus every
+  processing parameter. Re-rendering after only changing the script (same material selection)
+  becomes a file copy instead of a full ffmpeg encode. Internal only, no dashboard surface.
+
+### What's still deliberately out of scope (repo-wide, not just this file's manual workflow)
+
+- B-roll/overlay motion graphics (animated maps, icons, text callouts) — a separate,
+  previously-deprioritized Motion Canvas integration question, not reopened by this roadmap.
+- A formal multi-agent "Scene Planner / Visual Analyzer / Continuity Engine" class architecture —
+  proposed and declined three times across review rounds; the phases above already have clear,
+  single-responsibility homes in the existing files (`video.py`, `material.py`, `twelvelabs.py`,
+  `llm.py`).
+- Gaze/eye-line matching, frame-precise match cuts, camera-angle estimation, motion-vector
+  tracking — needs real pose/gaze/optical-flow models, a meaningfully bigger lift than Phase 15's
+  classical-CV signals.
+- Feeding Phase 14's `transition_hint` (or Phase 15's continuity score) back into Phase 1's
+  actual xfade type selection — `transition_hint` is Edit-panel display only today, never read
+  by `video.py`/`ffmpeg_filters.py`. Needs a clean per-boundary scene/clip attribution that
+  doesn't exist yet; flagged as its own follow-up, not silently dropped.
+- Fully autonomous regeneration (a critic that re-renders without user review) — Phase 16
+  deliberately stays human-in-the-loop.

@@ -11,6 +11,16 @@
 > folded directly into `DEFAULT_SCRIPT_SYSTEM_PROMPT` instead. Use *this* file when you
 > want a human-directed or Veo/Kling/Runway-style shot list; use the app as-is for the
 > normal stock-footage pipeline.
+>
+> **Update (2026-08-27, roadmap Phase 14) — this claim is now partially outdated.** The app
+> gained a real, opt-in scene-by-scene shot planner (`llm.generate_shot_plan`,
+> `VideoParams.use_shot_plan`) — the first time MoneyPrinterTurbo has generated anything
+> resembling this file's own Continuity Bible / shot-by-shot Main Script concept for real,
+> automatically. It's much lighter than the format below (no camera movement, dialogue, or
+> on-screen-text fields — just `{id, start, end, emotion, visual_description, search_terms,
+> transition_hint}` per scene, enough to drive material search) and still doesn't consume
+> *this document's* literal format. See the "MoneyPrinterTurbo's own pipeline" section near the
+> end of this file for the complete, current picture of what changed and why.
 
 ## Purpose
 
@@ -206,3 +216,105 @@ Narration should sound human, be emotionally appropriate, match the visuals, avo
 - Never fabricate statistics, medical claims, or real quotes.
 - Never depict real identifiable people, institutions, logos, or trademarks unless the user explicitly authorized named/branded content.
 - Once the Clarification Protocol is complete (or explicitly skipped by the user), generate the complete script following the exact structure for that format.
+
+---
+
+## MoneyPrinterTurbo's own pipeline — script/narration-adjacent roadmap changes (2026-08-24 → 2026-08-27)
+
+> **Scope note, same boundary as the top of this file:** this section is about the app's own
+> code (`app/services/llm.py`, `app/services/task.py`, `webui/Main.py`), not this document's own
+> production-spec format. It exists because several of the changes below directly touch how the
+> app generates and uses narration/script content, and because "does the app do anything like
+> this file's Continuity Bible" is a natural question to have about this exact file — the answer
+> changed partway through this range (see Phase 14). The full roadmap (rendering-quality phases
+> unrelated to scripts — crossfades, color grading, audio mastering, render caching, etc.) is
+> documented in `canva.md`'s matching section instead, since those concern the video pipeline,
+> not narration. The original design discussion lived in a Claude Code plan file
+> (`kind-munching-pelican.md`, not checked into this git repo) — this section is the
+> self-contained summary for any agent that only has this repo. Every phase below is shipped,
+> tested, and committed.
+
+### Phase 13 — Project DNA (structured creative brief)
+
+New `llm.generate_project_dna(video_subject, video_script_prompt, language) -> dict` — an
+optional, LLM-generated structured brief with five fields: `genre`, `emotional_tone`,
+`target_audience`, `visual_style`, `narration_direction`. This is the closest the app comes to
+this file's own Round 2 "Core concept" clarification questions (audience, feeling, tone) — but
+automated into one LLM call instead of an interactive multi-round protocol, and optional/additive
+rather than a hard gate before any script gets written.
+
+The resolved DNA renders into the *existing* `build_script_prompt()` call as one more paragraph
+alongside "Additional User Requirements" — script generation still has exactly one prompt-
+building code path, no new structured-input pipeline. `VideoParams.project_dna: Optional[dict]`.
+**WebUI**: a "Project DNA" expander next to "Advanced Script Settings" — five text inputs plus a
+"Generate with AI" button; leaving it blank changes nothing.
+
+### Phase 14 — Structured shot plan (the real Continuity-Bible-adjacent feature)
+
+New `llm.generate_shot_plan(video_subject, video_script, project_dna, target_seconds) ->
+list[dict]`, run *after* the flat narration script already exists (unlike this file's own
+process, which plans shots before or alongside writing narration). Each scene:
+
+```json
+{"id": 1, "start": 0, "end": 4, "emotion": "concern",
+ "visual_description": "a mother looking worriedly at food in her refrigerator",
+ "search_terms": ["worried mother kitchen", "fridge food"],
+ "transition_hint": "cut"}
+```
+
+`transition_hint` is one of a fixed set (`cut` / `dissolve` / `energetic-cut` / `slow-fade`) —
+conceptually the same idea as this file's per-shot editing notes, generated for free since the
+model is already producing structured per-segment output, though **it is not currently wired
+into the actual crossfade-type selection** at render time (`ffmpeg_filters.pick_boundary_transitions`
+still picks independently) — it's Edit-panel display metadata only today; wiring it up is
+flagged as unfinished follow-up work, not silently dropped.
+
+This replaces the flat `generate_terms()` keyword list, for videos that opt in
+(`VideoParams.use_shot_plan: bool = False`, off by default), with per-*scene* material search
+(`material._download_videos_by_shot_plan()`) instead of one global term pool — so a scene late
+in the video isn't starved of matching footage by an earlier scene's search results. Falls back
+to the flat `generate_terms()` flow untouched on any failure, same graceful-degradation posture
+as everything else in this codebase. **WebUI**: "Use AI Shot Planning (Beta)" checkbox next to
+"Match Materials to Script Order"; when used, the Edit panel's per-clip picker rows show that
+clip's emotion/visual description/transition hint as extra captions.
+
+**What this is still not**: this file's full shot-by-shot format (camera movement, dialogue,
+on-screen text, audio/editing notes, a Continuity Bible naming recurring characters/locations/
+props). The app's shot plan is deliberately much lighter — just enough structured signal to
+drive material search and downstream scoring (Phase 15), not a full AI-video-generation-ready
+spec. If a genuinely full shot-by-shot production is needed, this file's manual process (via
+Claude + the Canva MCP connector, see `canva.md`) is still the right tool, not the app's
+automated pipeline.
+
+### Phase 15 — Continuity & relevance scoring (uses the shot plan's text, not new narration)
+
+Not a script-generation change itself, but consumes Phase 14's output: when a shot plan is
+active, candidate-clip `semantic_relevance` scoring compares a candidate's preview thumbnail
+against that scene's own `visual_description` text (richer signal) instead of the whole video's
+one-line subject. When shot planning is off, scoring falls back to the subject-line comparison.
+See `canva.md`'s roadmap section for the full composite-score design (this part of Phase 15 isn't
+about narration, so it's not repeated here).
+
+### Phase 16 — Guided quality critic (reviews narration-adjacent metadata, doesn't rewrite it)
+
+New `llm.generate_quality_critique(shot_plan, quality_stats, clips, subtitle_cues) -> dict`,
+run once after a render completes (opt-in, `VideoParams.enable_quality_critique: bool = False`).
+Reviews the shot plan, Phase 10's Render Quality Report stats, and Phase 15's clip scores, and
+can suggest an `edit_subtitle` action (fixing a specific subtitle cue's text) using the *exact
+same* action schema the free-text Edit feature's `interpret_edit_request()` already produces —
+validated through `validate_edit_plan()` before ever being shown, so a hallucinated cue index is
+dropped the same way it already is for free-text edits. This is a **review pass**, not a script
+rewriter: it never regenerates the narration itself, only proposes discrete, previewable fixes a
+human applies (or doesn't) through the existing Edit panel. **WebUI**: "AI Quality Review After
+Generation" checkbox; results appear in an "AI Quality Review" expander with an "Apply Suggested
+Fixes" button.
+
+### Net effect on this file's relevance
+
+This file's Clarification Protocol, Continuity Bible, and full shot-by-shot Main Script format
+remain the right choice for: a genuinely AI-video-generation-ready shot list (Veo/Kling/Runway
+style), a human-directed production, or anything needing camera movement/dialogue/on-screen-text
+per shot. The app's own pipeline now covers a lighter-weight version of the *scene-breakdown*
+idea (Phase 14) and *creative-brief* idea (Phase 13) automatically, but does not and is not
+intended to replace this file's use case — they solve different problems at different levels of
+directorial control.
